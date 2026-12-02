@@ -246,6 +246,11 @@ structure MemParam where
   /-- The element struct declaration of a root `S[]` parameter (`rootArrayWord`):
   the root tuple has no struct declaration to resolve it from. -/
   rootArrayStructId : Option Nat := none
+  /-- For a flat scalar `S memory` parameter that a reachable internal function writes: one
+  local binding per member, materialized before the body is lowered from the ABI head words.
+  Reads (`readAbiMember`) and writes then go through these locals, so a write in a helper is
+  observed by the root and by later helpers. `none` keeps the read-only lowering. -/
+  mutableBindings : Option (Array String) := none
 
 inductive FnPtr where
   | direct (fnId : Nat)
