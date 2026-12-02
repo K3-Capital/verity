@@ -6,8 +6,9 @@ The forms the focused mutable-flat-`memory` slice still rejects (`MutableFlatMem
 A plain `=` member write on a caller-owned local struct is admitted (`MemoryStructParamChecks.lean`
 case 1); everything that would need a second alias, a second write form, or a write to a struct the
 callee only borrowed stays a located rejection: a declaration alias (`P memory q = p;`), the same
-struct passed to two parameters, a helper that writes a member and then returns the parameter, a
-helper that mixes `=` with `+=`, and a helper that forwards a borrowed parameter to another writer.
+struct passed to two parameters in either order, a helper that writes a member and then returns the
+parameter, a helper that mixes `=` with `+=`, and a helper that forwards a borrowed parameter to
+another writer.
 -/
 namespace SolidityImportSmoke.MutableFlatMemoryRejectionsChecks
 
@@ -19,7 +20,7 @@ solidity_profile memoryStruct where
 
 -- A declaration alias: solc gives `q` and `p` one struct, so the flat copy would diverge.
 /--
-error: MutableFlatMemoryRejections.sol:44:9: VariableDeclaration: [solidity-import:unsupported] a memory struct local initialized from another struct local (an alias) is outside this slice
+error: MutableFlatMemoryRejections.sol:56:9: VariableDeclaration: [solidity-import:unsupported] a memory struct local initialized from another struct local (an alias) is outside this slice
 closure: MutableFlatMemoryRejections.aliasDeclaration
 P memory q
 -/
@@ -29,9 +30,9 @@ solidity_import aliasDeclaration from "Contracts/SolidityImportSmoke" entry "Mut
   contract MutableFlatMemoryRejections
   function aliasDeclaration(uint256)
 
--- The same struct passed to two parameters, whichever order the arguments are written in.
+-- The same struct passed to two writing parameters.
 /--
-error: MutableFlatMemoryRejections.sol:53:24: Identifier: [solidity-import:unsupported] the same memory struct passed to two parameters of one call (an alias) is outside this slice
+error: MutableFlatMemoryRejections.sol:65:24: Identifier: [solidity-import:unsupported] the same memory struct passed to two parameters of one call (an alias) is outside this slice
 closure: MutableFlatMemoryRejections.duplicateActual
 p
 -/
@@ -76,5 +77,29 @@ solidity_import forwardWriter from "Contracts/SolidityImportSmoke" entry "Mutabl
   using memoryStruct
   contract MutableFlatMemoryRejections
   function forwardWriter(uint256)
+
+-- One writer, one reader, the writer first: solc returns 5 for the same struct twice.
+/--
+error: MutableFlatMemoryRejections.sol:80:17: FunctionCall: [solidity-import:unsupported] the same memory struct passed to two parameters of one call (an alias) is outside this slice
+closure: MutableFlatMemoryRejections.duplicateWriteFirst
+writeFirst(p, p)
+-/
+#guard_msgs in
+solidity_import duplicateWriteFirst from "Contracts/SolidityImportSmoke" entry "MutableFlatMemoryRejections.sol"
+  using memoryStruct
+  contract MutableFlatMemoryRejections
+  function duplicateWriteFirst(uint256)
+
+-- The reversed argument order: the writer is the second parameter.
+/--
+error: MutableFlatMemoryRejections.sol:87:32: Identifier: [solidity-import:unsupported] the same memory struct passed to two parameters of one call (an alias) is outside this slice
+closure: MutableFlatMemoryRejections.duplicateWriteSecond
+p
+-/
+#guard_msgs in
+solidity_import duplicateWriteSecond from "Contracts/SolidityImportSmoke" entry "MutableFlatMemoryRejections.sol"
+  using memoryStruct
+  contract MutableFlatMemoryRejections
+  function duplicateWriteSecond(uint256)
 
 end SolidityImportSmoke.MutableFlatMemoryRejectionsChecks

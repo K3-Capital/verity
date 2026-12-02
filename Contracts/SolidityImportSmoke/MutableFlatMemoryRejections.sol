@@ -38,6 +38,18 @@ contract MutableFlatMemoryRejections {
         return 3;
     }
 
+    /// One writer, one reader: solc's `writeFirst(p, p)` returns 5, because both parameters are
+    /// the same struct and the write through `w` is visible through `r`.
+    function writeFirst(P memory w, P memory r) internal pure returns (uint256) {
+        w.a = 5;
+        return r.a;
+    }
+
+    function writeSecond(P memory r, P memory w) internal pure returns (uint256) {
+        w.a = 5;
+        return r.a;
+    }
+
     /// A declaration alias: solc gives `q` and `p` one struct, so `setA(q)` would change `p.a`.
     function aliasDeclaration(uint256 v) external returns (uint256) {
         P memory p = P(v, 4);
@@ -59,6 +71,20 @@ contract MutableFlatMemoryRejections {
         P memory p = P(v, 4);
         P memory r = setThenReturn(p);
         total = r.a;
+        return total;
+    }
+
+    /// One writer, one reader, the writer first: solc returns 5.
+    function duplicateWriteFirst(uint256 v) external returns (uint256) {
+        P memory p = P(v, 4);
+        total = writeFirst(p, p);
+        return total;
+    }
+
+    /// The reversed argument order: the writer is the second parameter.
+    function duplicateWriteSecond(uint256 v) external returns (uint256) {
+        P memory p = P(v, 4);
+        total = writeSecond(p, p);
         return total;
     }
 

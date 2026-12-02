@@ -11027,7 +11027,7 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
             -- Every flat actual of this call, so a duplicate can be judged against the one
             -- that is shared rather than only against other shared ones.
             let repeated := allStructArgs.contains refId
-            unless repeated do allStructArgs := allStructArgs.push refId
+            allStructArgs := allStructArgs.push refId
             let writes ← helperWritesMemberParam j argIndex
             -- Share only a non-aliased actual: a local flat struct the caller owns. A parameter
             -- that is itself borrowed (`byRefFlatStructs`) is another frame's struct, so sharing
@@ -11328,6 +11328,11 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
                                      expr := .localVar binding })
       else
         vals := vals.push (.scalar val)
+  -- A struct bound to one shared parameter and passed again (any position, either order) would
+  -- alias the shared binding set: solc sees one struct, the flat lowering would see a copy.
+  for actual in allStructArgs do
+    if (allStructArgs.filter (fun id => id == actual)).size > 1 then
+      failAt j "the same memory struct passed to two parameters of one call (an alias) is outside this slice"
   pure vals
 
 private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Array CallArg) := do
