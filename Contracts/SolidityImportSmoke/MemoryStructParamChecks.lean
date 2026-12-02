@@ -18,13 +18,11 @@ solidity_profile memoryStruct where
   optimizerRuns := some 466
   bytecodeHash := "none"
 
--- A member write in the helper.
-/--
-error: MemoryStructParam.sol:18:9: MemberAccess: [solidity-import:unsupported] member write through a memory struct parameter is outside this slice (it would change the caller's struct)
-closure: MemoryStructParam.writeDirect -> MemoryStructParam.setA
-p.a
--/
-#guard_msgs in
+-- A plain `=` member write in the helper, on a local flat `memory` struct the caller owns:
+-- the callee writes the caller's member binding, so the caller observes the new value
+-- (`writeDirect(19) == 12`; `check_mutable_flat_memory_slice.py`). This is the one admitted
+-- write form; the compound, increment, decrement, delete, tuple, nested and receiver writes
+-- below stay rejected.
 solidity_import case1 from "Contracts/SolidityImportSmoke" entry "MemoryStructParam.sol"
   using memoryStruct
   contract MemoryStructParam
