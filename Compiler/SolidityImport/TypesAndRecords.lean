@@ -268,6 +268,9 @@ inductive CallArg where
   (e.g. a `while`-loop cursor struct) and shares its member variable bindings directly. -/
   | flatStruct (structId : Nat) (structName : String) (members : Array (String × String × Expr)) (pre : Array Stmt)
       (byRef : Bool) (byRefBindings : Option (Array (String × String × String)) := none)
+      -- `writable`: the callee may write a member with a plain `=` (the one admitted form).
+      -- `byRefBindings` alone only shares the bindings; write permission is separate.
+      (writable : Bool := false)
   | storageBytes (target : String × Expr × Array Stmt) (isString : Bool)
   | storageDynamicArray (fieldName : String) (slotExpr : Expr) (elemTy : String) (elemStructId : Option Nat) (pre : Array Stmt)
   | storageFixedArray (path : SPath) (arrInfo? : Option StructFixedArrayInfo) (pre : Array Stmt)
