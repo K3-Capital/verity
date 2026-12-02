@@ -42,6 +42,33 @@ contract MutableFlatMemorySlice {
         return total;
     }
 
+    /// Three arguments where only the first is written: the two repeated `p` formals only read,
+    /// so the repeated struct is not the one being mutated and the call is valid.
+    function writeOne(P memory q, P memory r, P memory s) internal pure returns (uint256) {
+        q.a = 5;
+        return r.a + s.b;
+    }
+
+    /// `q.a + writeOne(q, p, p)` = 5 + (19 + 4) = 28. The read of `q.a` follows the call:
+    /// a sibling read beside a memory-writing call is a separate evaluation-order hazard.
+    function writeOneRoot(uint256 x) external returns (uint256) {
+        P memory p = P(19, 4);
+        P memory q = P(x, 2);
+        uint256 r = writeOne(q, p, p);
+        total = q.a + r;
+        return total;
+    }
+
+    /// A fresh temporary as the written argument: `q` is untouched, the helper result is 23,
+    /// so `q.a + 23 = 1 + 23 = 24`.
+    function writeOneTemporary(uint256 x) external returns (uint256) {
+        P memory p = P(19, 4);
+        P memory q = P(x, 2);
+        uint256 r = writeOne(P(1, 2), p, p);
+        total = q.a + r;
+        return total;
+    }
+
     /// The same struct passed to two read-only parameters is not an alias hazard: neither
     /// formal can write, so both bindings read the caller's values.
     function readBoth(P memory x, P memory y) internal pure returns (uint256) {

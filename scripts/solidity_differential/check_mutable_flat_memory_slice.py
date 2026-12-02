@@ -38,7 +38,11 @@ PLAN = [
     ('readOnly(uint256)', ['uint256'], [19], {'total': 42}),
     # The same struct twice through two read-only parameters: 19 + 4 = 23.
     ('readBothRoot(uint256)', ['uint256'], [19], {'total': 23}),
-    ('read()', [], [], {'returns': 23}),
+    # Only the first argument is written; the repeated `p` formals only read: 5 + 23 = 28.
+    ('writeOneRoot(uint256)', ['uint256'], [1], {'total': 28}),
+    # A fresh temporary as the written argument leaves `q` at 1: 1 + 23 = 24.
+    ('writeOneTemporary(uint256)', ['uint256'], [1], {'total': 24}),
+    ('read()', [], [], {'returns': 24}),
 ]
 
 

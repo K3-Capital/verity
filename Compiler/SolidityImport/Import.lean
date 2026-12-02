@@ -11045,6 +11045,7 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
               -- are an alias the flat lowering cannot represent.
               if repeated then
                 failAt arg "the same memory struct passed to two parameters of one call (an alias) is outside this slice"
+              sharedStructArgs := sharedStructArgs.push refId
               let some flat := (← get).flatStructs.find? refId
                 | failAt arg "unknown flat struct argument"
               let memberVals := flat.members.map fun (n, t, b) => (n, t, Expr.localVar b)
@@ -11330,17 +11331,11 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         vals := vals.push (.scalar val)
   -- A struct bound to one shared parameter and passed again (any position, either order) would
   -- alias the shared binding set: solc sees one struct, the flat lowering would see a copy.
-  if allStructArgs.size > 1 then
-    -- A repeated actual is an alias whenever the callee can write any of its struct
-    -- parameters, in either argument order. With no writing parameter the call is read-only and
-    -- a repeated struct is fine (two independent copies).
-    let mut writesAny := false
-    for index in [:nodes.size] do
-      if ← helperWritesMemberParam j index then writesAny := true
-    if writesAny then
-      for actual in allStructArgs do
-        if (allStructArgs.filter (fun id => id == actual)).size > 1 then
-          failAt j "the same memory struct passed to two parameters of one call (an alias) is outside this slice"
+  -- Only a binding that was granted the write shares the caller's members; a repeat of any
+  -- other actual is two independent copies (`readBoth(p, p)`, `writeOne(q, p, p)`).
+  for shared in sharedStructArgs do
+    if (allStructArgs.filter (fun id => id == shared)).size > 1 then
+      failAt j "the same memory struct passed to two parameters of one call (an alias) is outside this slice"
   pure vals
 
 private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Array CallArg) := do
