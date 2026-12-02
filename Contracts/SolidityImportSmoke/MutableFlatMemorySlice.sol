@@ -42,6 +42,18 @@ contract MutableFlatMemorySlice {
         return total;
     }
 
+    /// The same struct passed to two read-only parameters is not an alias hazard: neither
+    /// formal can write, so both bindings read the caller's values.
+    function readBoth(P memory x, P memory y) internal pure returns (uint256) {
+        return x.a + y.b;
+    }
+
+    function readBothRoot(uint256 x) external returns (uint256) {
+        P memory p = P(x, 4);
+        total = readBoth(p, p);
+        return total;
+    }
+
     /// A read-only helper keeps the direct head-word lowering.
     function readOnly(uint256 x) external returns (uint256) {
         P memory p = P(x, 4);

@@ -11330,9 +11330,17 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         vals := vals.push (.scalar val)
   -- A struct bound to one shared parameter and passed again (any position, either order) would
   -- alias the shared binding set: solc sees one struct, the flat lowering would see a copy.
-  for actual in allStructArgs do
-    if (allStructArgs.filter (fun id => id == actual)).size > 1 then
-      failAt j "the same memory struct passed to two parameters of one call (an alias) is outside this slice"
+  if allStructArgs.size > 1 then
+    -- A repeated actual is an alias whenever the callee can write any of its struct
+    -- parameters, in either argument order. With no writing parameter the call is read-only and
+    -- a repeated struct is fine (two independent copies).
+    let mut writesAny := false
+    for index in [:nodes.size] do
+      if ← helperWritesMemberParam j index then writesAny := true
+    if writesAny then
+      for actual in allStructArgs do
+        if (allStructArgs.filter (fun id => id == actual)).size > 1 then
+          failAt j "the same memory struct passed to two parameters of one call (an alias) is outside this slice"
   pure vals
 
 private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Array CallArg) := do
@@ -11380,9 +11388,9 @@ private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Ar
     | .storagePath sid path spre =>
         pre := pre ++ spre
         out := out.push (.storagePath sid path #[])
-    | .flatStruct sid sName members fpre byRef byRefBindings _ =>
+    | .flatStruct sid sName members fpre byRef byRefBindings writable =>
         pre := pre ++ fpre
-        out := out.push (.flatStruct sid sName members #[] byRef byRefBindings)
+        out := out.push (.flatStruct sid sName members #[] byRef byRefBindings writable)
     | .storageBytes (fieldName, slotExpr, spre) isString =>
         let slotAtom ← atom { pre := spre, expr := slotExpr }
         pre := pre ++ slotAtom.pre
@@ -19914,7 +19922,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         let member ← mStr (← mField c "memberName")
         match ← lowerRef (← mField c "expression") with
         | .flatStruct structLocalId =>
-            rejectByRefStructWrite structLocalId c (plain := true)
+            rejectByRefStructWrite structLocalId c
             let some flat := (← get).flatStructs.find? structLocalId
               | failAt c "unknown flat struct local"
             let some (_, mTy, binding) := flat.members.find? (fun (mName, _, _) => mName == member)

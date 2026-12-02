@@ -17,6 +17,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "MutableFlat
   function writeDirect(uint256)
   function writeStorageCopy(uint256)
   function readOnly(uint256)
+  function readBothRoot(uint256)
   function storedA()
   function read()
 def model : CompilationModel := imported.model

@@ -36,7 +36,9 @@ PLAN = [
     ('writeStorageCopy(uint256)', ['uint256'], [19], {'total': 26, 'storedA': 19}),
     ('storedA()', [], [], {'returns': 19}),
     ('readOnly(uint256)', ['uint256'], [19], {'total': 42}),
-    ('read()', [], [], {'returns': 42}),
+    # The same struct twice through two read-only parameters: 19 + 4 = 23.
+    ('readBothRoot(uint256)', ['uint256'], [19], {'total': 23}),
+    ('read()', [], [], {'returns': 23}),
 ]
 
 

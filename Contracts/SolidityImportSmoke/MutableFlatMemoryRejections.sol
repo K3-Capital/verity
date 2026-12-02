@@ -32,6 +32,12 @@ contract MutableFlatMemoryRejections {
         return setA(p);
     }
 
+    function mixPlainTuple(P memory p) internal pure returns (uint256) {
+        p.a = 5;
+        (p.b, p.a) = (1, 2);
+        return 7;
+    }
+
     function two(P memory x, P memory y) internal pure returns (uint256) {
         x.a = 1;
         y.a = 2;
@@ -85,6 +91,13 @@ contract MutableFlatMemoryRejections {
     function duplicateWriteSecond(uint256 v) external returns (uint256) {
         P memory p = P(v, 4);
         total = writeSecond(p, p);
+        return total;
+    }
+
+    /// The helper mixes the admitted plain `=` with a tuple write on the same parameter.
+    function mixedTupleWrite(uint256 v) external returns (uint256) {
+        P memory p = P(v, 4);
+        total = mixPlainTuple(p);
         return total;
     }
 
