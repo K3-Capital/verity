@@ -1294,6 +1294,48 @@ private def readAbiMember (id : Nat) (pre : Array Stmt) (member : String) (at_ :
     return { pre, expr }
   failAt at_ "struct member has no supported complete ABI schema"
 
+/-- `param.m = …` with a plain `=` somewhere in the node. Compound `op=`, `++`, `--`
+and `delete` are not admitted yet, so they do not justify sharing. -/
+private partial def plainMemberWriteOfParam (pid : Nat) (j : Json) : Bool :=
+  match j with
+  | .arr xs => xs.any (plainMemberWriteOfParam pid)
+  | .obj o =>
+      let own :=
+        optStr j "nodeType" == some "Assignment" && optStr j "operator" == some "=" &&
+          ((field? j "leftHandSide").map fun lhs =>
+            optStr lhs "nodeType" == some "MemberAccess" &&
+              ((field? lhs "expression").bind fun base =>
+                (field? base "referencedDeclaration").bind (·.getNat?.toOption)) == some pid).getD false
+      own || o.foldl (fun found _ child => found || plainMemberWriteOfParam pid child) false
+  | _ => false
+
+/-- The callee of `call` writes a member of its parameter `index` with a plain `=`. Only then
+does the caller's member binding have to be shared: a helper that merely borrows the struct
+keeps a copy, so its writes stay rejected (`rejectByRefStructWrite`). -/
+private def helperWritesMemberParam (call : Json) (index : Nat) : M Bool := do
+  let callee := (field? call "expression").getD Json.null
+  match (field? callee "referencedDeclaration").bind (·.getNat?.toOption) with
+  | none => return false
+  | some id =>
+    let env ← get
+    let targetId := (resolveInContracts env env.linearizedBases.toList id).getD id
+    match env.funs.find? targetId with
+    | none => return false
+    | some fn =>
+      match (field? fn "parameters").bind (fun p => field? p "parameters") with
+      | none => return false
+      | some parameters =>
+        match parameters.getArr? with
+        | .error _ => return false
+        | .ok params =>
+          match params[index]? with
+          | none => return false
+          | some param =>
+            match (field? param "id").bind (·.getNat?.toOption) with
+            | none => return false
+            | some pid =>
+                return plainMemberWriteOfParam pid ((field? fn "body").getD Json.null)
+
 private def yulMemoryStructHash? (ptrNode sizeNode : Json) (lowerYulFn : Json → M Val) : M (Option Val) := do
   if (← mKind ptrNode) != "YulIdentifier" then return none
   let name ← mStr (← mField ptrNode "name")
@@ -10918,7 +10960,8 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
     (nodes.filter (fun n => optStr n "nodeType" != some "Literal")).size == 1 &&
     receiver?.isNone
   let mut vals : Array CallArg := #[]
-  for arg in nodes do
+  let mut sharedStructArgs : Array Nat := #[]
+  for (arg, argIndex) in nodes.zipIdx do
     let argTy ← mType arg
     let pointerCall := directHelper && nodes.size > 1 && (← mKind arg) == "FunctionCall" &&
       argTy.startsWith "struct " && (argTy.endsWith " storage pointer" || argTy.endsWith " storage ref") &&
@@ -10973,9 +11016,24 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         | .abiElement rootId memberIndex pointer inMemory pre =>
             vals := vals.push (.abiElement { rootId, memberIndex, pointer, inMemory } pre)
         | .flatStruct refId =>
-            if argTy.endsWith " memory" && (← get).mutableByRefFlatStructs.contains refId then
-              -- A bounded `while` cursor: the helper shares the caller's member bindings, so
-              -- its member writes reach the caller as in solc.
+            let writes ← helperWritesMemberParam j argIndex
+            -- Share only a non-aliased actual: a local flat struct the caller owns. A parameter
+            -- that is itself borrowed (`byRefFlatStructs`) is another frame's struct, so sharing
+            -- it would make a write legal that must stay rejected.
+            let owns := !(← get).byRefFlatStructs.contains refId
+            -- Only a call written by name: a `using for` receiver (`p.bumpA()`) binds the struct
+            -- through the member-call form, which stays rejected until it has its own coverage.
+            let byName := ((field? j "expression").bind (optStr · "nodeType")) == some "Identifier"
+            if argTy.endsWith " memory" &&
+                ((← get).mutableByRefFlatStructs.contains refId ||
+                  (writes && owns && directHelper && byName)) then
+              -- A bounded `while` cursor, or a local flat struct whose callee writes a member
+              -- with a plain `=`: the helper shares the caller's member bindings, so its write
+              -- reaches the caller as in solc. Two such arguments of one call would alias the
+              -- same binding set, which the flat lowering cannot represent.
+              if sharedStructArgs.contains refId then
+                failAt arg "the same memory struct passed to two parameters of one call (an alias) is outside this slice"
+              sharedStructArgs := sharedStructArgs.push refId
               let some flat := (← get).flatStructs.find? refId
                 | failAt arg "unknown flat struct argument"
               let memberVals := flat.members.map fun (n, t, b) => (n, t, Expr.localVar b)
