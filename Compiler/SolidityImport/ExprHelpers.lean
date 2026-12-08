@@ -241,6 +241,10 @@ structure CursorAndFixedArrayEnv where
   /-- Flat memory struct locals currently serving as a bounded `while`-loop cursor whose fields
   may be mutated in place through internal/library helper parameters. -/
   mutableByRefFlatStructs : List Nat := []
+  /-- Helper parameters that share a caller's member bindings and may write them with a plain
+  `=` only. Kept apart from `mutableByRefFlatStructs`, which permits every write form, and from
+  `byRefFlatStructs`, which still marks the parameter as an alias of the caller's struct. -/
+  plainWritableFlatStructs : List Nat := []
   storageFixedArrayVars : RBMap Nat (SPath × Option StructFixedArrayInfo) compare := RBMap.empty
   /-- `bytes calldata` views whose words inline assembly sets (#3106): a named
   multi-return helper result, or a caller local bound to one. Declaration id to the
@@ -506,6 +510,8 @@ abbrev Env.mutableByRefFlatStructs (e : Env) : List Nat :=
 
 abbrev Env.calldataViews (e : Env) : RBMap Nat (String × String) compare :=
   e.cursorState.calldataViews
+abbrev Env.plainWritableFlatStructs (e : Env) : List Nat :=
+  e.cursorState.plainWritableFlatStructs
 
 abbrev Env.storageFixedArrayVars (e : Env) :
     RBMap Nat (SPath × Option StructFixedArrayInfo) compare :=

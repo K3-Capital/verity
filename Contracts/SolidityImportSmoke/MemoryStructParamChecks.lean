@@ -31,6 +31,11 @@ private def returns (model : CompilationModel) (name : String) (args : List Nat)
 
 -- A member write in the helper mutates the caller's struct in place (`p.a = 5; return 5 + 7`).
 #guard_msgs in
+-- A plain `=` member write in the helper, on a local flat `memory` struct the caller owns:
+-- the callee writes the caller's member binding, so the caller observes the new value
+-- (`writeDirect(19) == 12`; `check_mutable_flat_memory_slice.py`). This is the one admitted
+-- write form; the compound, increment, decrement, delete, tuple, nested and receiver writes
+-- below stay rejected.
 solidity_import case1 from "Contracts/SolidityImportSmoke" entry "MemoryStructParam.sol"
   using memoryStruct
   contract MemoryStructParam

@@ -587,12 +587,19 @@ private def resolveField (name : String) (at_ : Json) : M FieldInfo := do
 /-- A member write through a memory struct parameter bound from the caller's own struct would
 reach the caller in solc; the parameter is a copy here, so the write is rejected, unless the
 parameter shares the caller's bindings (`Env.mutableByRefFlatStructs`, a `while` cursor). -/
-private def rejectByRefStructWrite (structLocalId : Nat) (at_ : Json) : M Unit := do
+private def rejectByRefStructWrite (structLocalId : Nat) (at_ : Json)
+    (plain : Bool := false) : M Unit := do
   let env ← get
-  if env.byRefFlatStructs.contains structLocalId &&
-      !env.mutableByRefFlatStructs.contains structLocalId then
-    failAt at_ ("member write through a memory struct parameter is outside this slice " ++
-      "(it would change the caller's struct)")
+  if env.byRefFlatStructs.contains structLocalId then
+    -- A cursor may use every form; a parameter that only shares its caller's bindings may use
+    -- a plain `=` and nothing else. Borrowing alone never permits a write.
+    let permitted := if plain then
+        env.mutableByRefFlatStructs.contains structLocalId ||
+          env.plainWritableFlatStructs.contains structLocalId
+      else env.mutableByRefFlatStructs.contains structLocalId
+    unless permitted do
+      failAt at_ ("member write through a memory struct parameter is outside this slice " ++
+        "(it would change the caller's struct)")
 
 /-- Whether `j` can evaluate to a memory struct parameter bound from the caller's own struct,
 through parentheses, conditionals and tuple components (member accesses read a scalar). -/
@@ -1422,6 +1429,11 @@ private def readAbiMember (id : Nat) (pre : Array Stmt) (member : String) (at_ :
     let (checks, expr) := AbiRootLowering.scalarRead plan (!mem.calldataLocation) idx field.kind
     return { pre := pre ++ checks.toArray, expr }
   if let some types := mem.staticTypes then
+    -- A mutable flat `memory` parameter reads its materialized member locals, so a write made
+    -- by the root or by an earlier helper is visible here.
+    if let some bindings := mem.mutableBindings then
+      let some binding := bindings[idx]? | failAt at_ "missing mutable struct member binding"
+      return { pre := pre, expr := .localVar binding }
     let modelParam := s!"{mem.param}_{idx}"
     let some ty := types[idx]? | failAt at_ "missing static tuple member type"
     let limit := match ty with
@@ -1441,6 +1453,106 @@ private def readAbiMember (id : Nat) (pre : Array Stmt) (member : String) (at_ :
     let expr := if (← get).explicitAbi then Expr.localVar modelParam else Expr.param modelParam
     return { pre, expr }
   failAt at_ "struct member has no supported complete ABI schema"
+
+/-- `param.m = …` with a plain `=` somewhere in the node. Compound `op=`, `++`, `--`
+and `delete` are not admitted yet, so they do not justify sharing. -/
+private partial def plainMemberWriteOfParam (pid : Nat) (j : Json) : Bool :=
+  match j with
+  | .arr xs => xs.any (plainMemberWriteOfParam pid)
+  | .obj o =>
+      let own :=
+        optStr j "nodeType" == some "Assignment" && optStr j "operator" == some "=" &&
+          ((field? j "leftHandSide").map fun lhs =>
+            optStr lhs "nodeType" == some "MemberAccess" &&
+              ((field? lhs "expression").bind fun base =>
+                (field? base "referencedDeclaration").bind (·.getNat?.toOption)) == some pid).getD false
+      own || o.foldl (fun found _ child => found || plainMemberWriteOfParam pid child) false
+  | _ => false
+
+/-- The callee of `call` writes a member of its parameter `index` with a plain `=`. Only then
+does the caller's member binding have to be shared: a helper that merely borrows the struct
+keeps a copy, so its writes stay rejected (`rejectByRefStructWrite`). -/
+private def helperWritesMemberParam (call : Json) (index : Nat) : M Bool := do
+  let callee := (field? call "expression").getD Json.null
+  match (field? callee "referencedDeclaration").bind (·.getNat?.toOption) with
+  | none => return false
+  | some id =>
+    let env ← get
+    let targetId := (resolveInContracts env env.linearizedBases.toList id).getD id
+    match env.funs.find? targetId with
+    | none => return false
+    | some fn =>
+      match (field? fn "parameters").bind (fun p => field? p "parameters") with
+      | none => return false
+      | some parameters =>
+        match parameters.getArr? with
+        | .error _ => return false
+        | .ok params =>
+          match params[index]? with
+          | none => return false
+          | some param =>
+            match (field? param "id").bind (·.getNat?.toOption) with
+            | none => return false
+            | some pid =>
+                return plainMemberWriteOfParam pid ((field? fn "body").getD Json.null)
+
+/-- The Solidity type string of a node (`struct Contract.S memory` for a memory struct). -/
+private def memStructTypeString? (j : Json) : Option String :=
+  (field? j "typeDescriptions").bind (optStr · "typeString")
+
+/-- `p.m = …`, `p.m++`, `p.m--` or `delete p.m` on a memory struct of declaration
+`structId`, anywhere in the node. -/
+private partial def memStructWriteIn (structName : String) (j : Json) : Bool :=
+  match j with
+  | .arr xs => xs.any (memStructWriteIn structName)
+  | .obj o =>
+      let kind := optStr j "nodeType"
+      let op := (optStr j "operator").getD ""
+      let target :=
+        if kind == some "Assignment" then field? j "leftHandSide"
+        else if kind == some "UnaryOperation" && ["++", "--", "delete"].contains op then
+          field? j "subExpression"
+        else none
+      let own := target.any fun node =>
+        optStr node "nodeType" == some "MemberAccess" &&
+          ((field? node "expression").bind memStructTypeString?).any fun ty =>
+            ty.startsWith "struct " && ty.endsWith s!"{structName} memory"
+      own || o.foldl (fun found _ child => found || memStructWriteIn structName child) false
+  | _ => false
+
+/-- Internal function ids called anywhere in the node. -/
+private partial def internalCallIds (j : Json) (acc : List Nat) : List Nat :=
+  match j with
+  | .arr xs => xs.foldl (fun acc child => internalCallIds child acc) acc
+  | .obj o =>
+      let own :=
+        if optStr j "nodeType" == some "FunctionCall" && optStr j "kind" == some "functionCall" then
+          let callee := (field? j "expression").getD Json.null
+          let internal := ((field? callee "typeDescriptions").bind (optStr · "typeIdentifier")).any
+            (·.startsWith "t_function_internal_")
+          if internal then
+            match (field? callee "referencedDeclaration").bind (·.getNat?.toOption) with
+            | some id => id :: acc
+            | none => acc
+          else acc
+        else acc
+      o.foldl (fun acc _ child => internalCallIds child acc) own
+  | _ => acc
+
+/-- A flat memory struct of declaration `structId` is written by `body` or by any internal
+function it reaches. A root-only scan would miss a write made in a callee. -/
+private partial def memStructWriteInClosure (env : Env) (structName : String) (body : Json)
+    (seen : List Nat := []) : Bool :=
+  memStructWriteIn structName body ||
+  (internalCallIds body []).any fun id =>
+    if seen.contains id then false
+    else
+      let targetId := (resolveInContracts env env.linearizedBases.toList id).getD id
+      match env.funs.find? targetId with
+      | none => false
+      | some callee =>
+          memStructWriteInClosure env structName ((field? callee "body").getD Json.null)
+            (targetId :: seen)
 
 private def yulMemoryStructHash? (ptrNode sizeNode : Json) (lowerYulFn : Json → M Val) : M (Option Val) := do
   if (← mKind ptrNode) != "YulIdentifier" then return none
@@ -11403,7 +11515,11 @@ private def storageEnumReadGo : Nat → Env → List Nat → Json → Bool
                     else
                       match effectCallTarget? env seen callee id.toNat with
                       | some targetId =>
-                          if env.funs.contains targetId then bodyHas targetId
+                          -- An external interface call runs in its own frame and can never read
+                          -- this contract's storage enums; only its arguments can, and the
+                          -- traversal below inspects them. `bodyHas` would answer `true` for
+                          -- such a declaration (it has no body) and falsely report a read.
+                          if internalCallee && env.funs.contains targetId then bodyHas targetId
                           else internalCallee
                       | none => true
                   else false
@@ -17005,7 +17121,9 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
     !nonInternalCallIn j env && !hasArgMemoryHazard &&
     nodes.all isScalarCallArg
   let mut vals : Array CallArg := #[]
-  for arg in nodes do
+  let mut sharedStructArgs : Array Nat := #[]
+  let mut allStructArgs : Array Nat := #[]
+  for (arg, argIndex) in nodes.zipIdx do
     let argTy ← mType arg
     let pointerCall := directHelper && nodes.size > 1 && (← mKind arg) == "FunctionCall" &&
       argTy.startsWith "struct " && (argTy.endsWith " storage pointer" || argTy.endsWith " storage ref") &&
@@ -17063,15 +17181,34 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         | .abiElement rootId memberIndex pointer inMemory pre =>
             vals := vals.push (.abiElement { rootId, memberIndex, pointer, inMemory } pre)
         | .flatStruct refId =>
-            if argTy.endsWith " memory" then
-              -- Pass-by-reference: the helper shares the caller's member bindings, so
-              -- its member writes reach the caller as in solc (`byRef` still guards
-              -- returning the parameter as an aliased struct result).
+            -- Every flat actual of this call, so a duplicate can be judged against the one
+            -- that is shared rather than only against other shared ones.
+            let repeated := allStructArgs.contains refId
+            allStructArgs := allStructArgs.push refId
+            let writes ← helperWritesMemberParam j argIndex
+            -- Share only a non-aliased actual: a local flat struct the caller owns. A parameter
+            -- that is itself borrowed (`byRefFlatStructs`) is another frame's struct, so sharing
+            -- it would make a write legal that must stay rejected.
+            let owns := !(← get).byRefFlatStructs.contains refId
+            -- Only a call written by name: a `using for` receiver (`p.bumpA()`) binds the struct
+            -- through the member-call form, which stays rejected until it has its own coverage.
+            let byName := ((field? j "expression").bind (optStr · "nodeType")) == some "Identifier"
+            let cursor := (← get).mutableByRefFlatStructs.contains refId
+            if argTy.endsWith " memory" &&
+                (cursor || (writes && owns && directHelper && byName)) then
+              -- A bounded `while` cursor, or a local flat struct whose callee writes a member
+              -- with a plain `=`: the helper shares the caller's member bindings, so its write
+              -- reaches the caller as in solc. Two arguments that would share one binding set
+              -- are an alias the flat lowering cannot represent.
+              if repeated then
+                failAt arg "the same memory struct passed to two parameters of one call (an alias) is outside this slice"
+              sharedStructArgs := sharedStructArgs.push refId
               let some flat := (← get).flatStructs.find? refId
                 | failAt arg "unknown flat struct argument"
               let memberVals := flat.members.map fun (n, t, b) => (n, t, Expr.localVar b)
               vals := vals.push
-                (.flatStruct flat.structId flat.structName memberVals #[] true (some flat.members))
+                (.flatStruct flat.structId flat.structName memberVals #[] false
+                  (some flat.members) cursor)
             else
               let (sid, sName, initPre, memberVals) ← lowerFlatStructValue arg none true
               vals := vals.push (.flatStruct sid sName memberVals initPre (argTy.endsWith " memory"))
@@ -17373,6 +17510,14 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         match v with
         | .scalar s => .scalar { s with pre := if idx == firstIdx then orderedArgPre else #[] }
         | other => other
+
+  -- A struct bound to one shared parameter and passed again (any position, either order) would
+  -- alias the shared binding set: solc sees one struct, the flat lowering would see a copy.
+  -- Only a binding that was granted the write shares the caller's members; a repeat of any
+  -- other actual is two independent copies (`readBoth(p, p)`, `writeOne(q, p, p)`).
+  for shared in sharedStructArgs do
+    if (allStructArgs.filter (fun id => id == shared)).size > 1 then
+      failAt j "the same memory struct passed to two parameters of one call (an alias) is outside this slice"
   pure vals
 
 private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Array CallArg) := do
@@ -17420,9 +17565,9 @@ private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Ar
     | .storagePath sid path spre =>
         pre := pre ++ spre
         out := out.push (.storagePath sid path #[])
-    | .flatStruct sid sName members fpre byRef byRefBindings =>
+    | .flatStruct sid sName members fpre byRef byRefBindings writable =>
         pre := pre ++ fpre
-        out := out.push (.flatStruct sid sName members #[] byRef byRefBindings)
+        out := out.push (.flatStruct sid sName members #[] byRef byRefBindings writable)
     | .storageBytes (fieldName, slotExpr, spre) isString =>
         let slotAtom ← atom { pre := spre, expr := slotExpr }
         pre := pre ++ slotAtom.pre
@@ -19455,7 +19600,7 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
                 pre := pre ++ slotPre
                 yul := yul.insert s!"{pname}.slot" slotExpr
             | .outer _ _ | .rawSlot _ _ | .bytesSlot _ _ => pure ()
-    | .flatStruct argSid sName memberVals effects byRef byRefBindings =>
+    | .flatStruct argSid sName memberVals effects byRef byRefBindings writable =>
         unless pty.startsWith "struct " && !pty.contains "[" do
           failAt p "flat struct argument requires a struct parameter"
         let sid ← refInt (← mField p "typeName")
@@ -19474,9 +19619,16 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
             { e with flatStructs := e.flatStructs.insert pid
                        { structId := argSid, structName := sName, members := refMembers },
                      cursorState := { e.cursorState with
-                       byRefFlatStructs :=
-                         if byRef then pid :: e.byRefFlatStructs.erase pid else e.byRefFlatStructs.erase pid,
-                       mutableByRefFlatStructs := pid :: e.mutableByRefFlatStructs.erase pid },
+                       -- The parameter is still an alias of the caller's struct (`byRef`), and
+                       -- write permission is a separate grant: a cursor may use every form, a
+                       -- shared caller local only the plain `=` form.
+                       byRefFlatStructs := pid :: e.byRefFlatStructs.erase pid,
+                       mutableByRefFlatStructs :=
+                         if writable then pid :: e.mutableByRefFlatStructs.erase pid
+                         else e.mutableByRefFlatStructs.erase pid,
+                       plainWritableFlatStructs :=
+                         if writable then e.plainWritableFlatStructs.erase pid
+                         else pid :: e.plainWritableFlatStructs.erase pid },
                      yulMemoryStructs :=
                        if pname == "" then e.yulMemoryStructs else e.yulMemoryStructs.insert pname pid }
           if pname != "" then
@@ -19492,7 +19644,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
                    cursorState := { e.cursorState with
                      byRefFlatStructs :=
                        if byRef then pid :: e.byRefFlatStructs.erase pid else e.byRefFlatStructs.erase pid,
-                     mutableByRefFlatStructs := e.mutableByRefFlatStructs.erase pid },
+                     mutableByRefFlatStructs := e.mutableByRefFlatStructs.erase pid,
+                     plainWritableFlatStructs := e.plainWritableFlatStructs.erase pid },
                    yulMemoryStructs := if pname == "" then e.yulMemoryStructs else e.yulMemoryStructs.insert pname pid }
         noteFlatStructMembers (members.map (·.2.2))
         if pname != "" then
@@ -27203,7 +27356,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
     let member ← mStr (← mField target "memberName")
     match ← lowerRef (← mField target "expression") with
     | .flatStruct structLocalId =>
-        rejectByRefStructWrite structLocalId target
+        rejectByRefStructWrite structLocalId target (plain := !deleting)
         let some flat := (← get).flatStructs.find? structLocalId
           | failAt target "unknown flat struct local"
         let pfx := s!"{member}."
@@ -27245,6 +27398,17 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
     | .mem id pre =>
         let some mem := (← get).mems.find? id | failAt target "unknown memory struct"
         unless !mem.calldataLocation do failAt target "calldata struct members are read-only"
+        if let some bindings := mem.mutableBindings then
+          -- A root flat `S memory` parameter that shares its member locals with its helpers.
+          let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
+            | failAt target s!"unknown struct member {member}"
+          let some binding := bindings[mIdx]? | failAt target "missing mutable struct member binding"
+          if deleting then
+            return #[.assignVar binding (.literal 0)]
+          let mTy := mem.members[mIdx]!.2
+          let value ← atom (← lowerConverted mTy (← mField expression "rightHandSide"))
+          let stored := cleanHelperResultExpr mTy value
+          return value.pre.push (.assignVar binding stored)
         let some schema := mem.schema | failAt target "struct member write requires a schema-checked memory struct"
         let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
           | failAt target s!"unknown struct member {member}"
@@ -28259,6 +28423,42 @@ private partial def lowerAssignmentExpr (j : Json) : M Val := do
     failAt j "compound assignment expressions are outside this slice"
   let target ← mField j "leftHandSide"
   let right ← mField j "rightHandSide"
+  if (← mKind target) == "MemberAccess" then
+    -- `(s.m = v)` in expression position, including the inner half of a chained assignment:
+    -- evaluate the right-hand side once, convert and clean to the member type (checked
+    -- arithmetic panics before the write), snapshot the result, store it, and return the
+    -- snapshot so a later write to `s.m` in the same expression cannot change the value.
+    let member ← mStr (← mField target "memberName")
+    match ← lowerRef (← mField target "expression") with
+    | .flatStruct structLocalId =>
+        rejectByRefStructWrite structLocalId target (plain := true)
+        let some flat := (← get).flatStructs.find? structLocalId
+          | failAt target "unknown flat struct local"
+        let some (_, mTy, binding) := flat.members.find? (fun (mName, _, _) => mName == member)
+          | failAt target s!"unknown flat struct member {member}"
+        let value ← atom (← lowerConverted mTy right)
+        let stored := cleanHelperResultExpr mTy value
+        let snapshot ← fresh
+        return { pre := value.pre.push (.letVar snapshot stored) |>.push
+                  (.assignVar binding (.localVar snapshot)),
+                 expr := .localVar snapshot }
+    | .mem id pre =>
+        let some mem := (← get).mems.find? id | failAt target "unknown memory struct"
+        unless !mem.calldataLocation do failAt target "calldata struct members are read-only"
+        let some bindings := mem.mutableBindings
+          | failAt target "assignment to a read-only memory struct member is outside this slice"
+        let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
+          | failAt target s!"unknown struct member {member}"
+        let some binding := bindings[mIdx]? | failAt target "missing mutable struct member binding"
+        let mTy := mem.members[mIdx]!.2
+        let value ← atom (← lowerConverted mTy right)
+        let stored := cleanHelperResultExpr mTy value
+        let snapshot ← fresh
+        return { pre := (pre ++ value.pre).push (.letVar snapshot stored) |>.push
+                  (.assignVar binding (.localVar snapshot)),
+                 expr := .localVar snapshot }
+    | _ =>
+        failAt target "assignment expressions currently require a scalar local, a storage identifier or a mutable struct member"
   unless (← mKind target) == "Identifier" do
     failAt target "assignment expressions currently require a scalar local or storage identifier"
   let id ← refInt target
@@ -30188,6 +30388,10 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                    yulNames := e.yulNames.erase name,
                    yulMemoryStructs := e.yulMemoryStructs.insert name id }
         return out
+    | .flatStruct _ =>
+        -- `S memory q = p;` would give `q` and `p` one struct in solc; the flat lowering would
+        -- copy the members, so a later write through either would not be seen by the other.
+        failAt d "a memory struct local initialized from another struct local (an alias) is outside this slice"
     | .mem rootId effects =>
         if (← get).bodyAssigned.contains id then
           failAt d "reassigned struct locals are outside this slice"
@@ -32716,6 +32920,31 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     return ((rootInit ++ lowered).push final, srcParams)
   let (modStmts, modPost) ← lowerModifiers mods
   modify fun e => { e with rootPost := modPost }
+  -- A root flat `S memory` parameter written anywhere in the call closure: one local per
+  -- member, read from the head words the ABI guards validate, so a write in a helper is observed
+  -- here and by later helpers. A read-only parameter keeps its direct head-word reads, so its
+  -- model is unchanged.
+  for p in srcParams do
+    if let some mem := (← get).mems.find? p.id then
+      if mem.staticTypes.isSome && !mem.calldataLocation && mem.mutableBindings.isNone &&
+          memStructWriteInClosure (← get) mem.structName fn then
+        match mem.staticTypes with
+        | none => pure ()
+        | some types =>
+          let mut bindings : Array String := #[]
+          let mut next := (← get).next
+          for (_, i) in types.zipIdx do
+            let mut binding := s!"{p.name}_mutable_{next}"
+            next := next + 1
+            while (← get).sourceNames.contains binding do
+              binding := s!"{p.name}_mutable_{next}"
+              next := next + 1
+            bindings := bindings.push binding
+            rootInit := rootInit.push
+              (.letVar binding (.calldataload (.add (.localVar mem.headBinding) (.literal (32*i)))))
+          modify fun e =>
+            { e with next := next,
+                     mems := e.mems.insert p.id { mem with mutableBindings := some bindings } }
   let (bodyOut, returned) ← lowerRootStatements stmts true
   let mut out := rootInit ++ modStmts ++ bodyOut
   unless returned do

@@ -275,6 +275,11 @@ structure MemParam where
   /-- Root allocation stem preserved across `.nestedStruct` projections and pointer copies so
   `structValueRefIds` recognizes co-aliased `MemParam` views in multi-return tuples. -/
   originAbiStem : String := ""
+  /-- For a flat scalar `S memory` parameter that a reachable internal function writes: one
+  local binding per member, materialized before the body is lowered from the ABI head words.
+  Reads (`readAbiMember`) and writes then go through these locals, so a write in a helper is
+  observed by the root and by later helpers. `none` keeps the read-only lowering. -/
+  mutableBindings : Option (Array String) := none
 
 def MemParam.effectiveOriginStem (m : MemParam) : String :=
   if m.originAbiStem != "" then m.originAbiStem
@@ -302,6 +307,10 @@ inductive CallArg where
   (e.g. a `while`-loop cursor struct) and shares its member variable bindings directly. -/
   | flatStruct (structId : Nat) (structName : String) (members : Array (String × String × Expr)) (pre : Array Stmt)
       (byRef : Bool) (byRefBindings : Option (Array (String × String × String)) := none)
+      -- `writable`: `true` grants the existing cursor permissions (every write form); `false`
+      -- grants only a plain `=` write, and only when `byRefBindings` shares the caller's members.
+      -- Sharing the bindings alone never permits a write.
+      (writable : Bool := false)
   | storageBytes (target : String × Expr × Array Stmt) (isString : Bool)
   | storageDynamicArray (fieldName : String) (slotExpr : Expr) (elemTy : String) (elemStructId : Option Nat) (pre : Array Stmt)
   | storageFixedArray (path : SPath) (arrInfo? : Option StructFixedArrayInfo) (pre : Array Stmt)
