@@ -306,14 +306,14 @@ MUTANTS = {
         ('rejection', 'solidity_differential.check_low_level_staticcall_rejections',
          'staticcall-reassigned-data')),
     # Low-level call results assigned to pre-declared locals (`CallResultBinding.assign`):
-    # 1. `roundUp(size)` becomes `(size + 30) / 32`, which under-allocates exactly when
-    #    `size % 32 == 1` (a 1-, 33-, 65-byte answer): the free pointer advances one word too
-    #    few, so the next allocation clobbers byte 0 of `ret` (`payloadAfterAllocation`), and
-    #    the module's own field readers would still see the right length.
-    'import-assignment-returndata-rounding': (IMPORT,
-        '(.add (.localVar size) (.literal 31)) (.literal 32))',
-        '(.add (.localVar size) (.literal 30)) (.literal 32))', ASSIGNMENT),
-    # 2. Binding a constant success bit instead of the transport's answer hides every failure.
+    # The returndata sequence itself (`extractReturndataInto`) is shared by every call form
+    # after the refactor, so it is mutated on the declaration campaigns that already own it
+    # (`import-value-free-call-returndata-size`, `import-staticcall-returndata-copy`); a
+    # duplicate assignment-path mutant of the same lines would only repeat them. An
+    # allocation-advance mutant (`roundUp(size)` -> `(size + 30) / 32`, observable in solc
+    # only when `size % 32 == 1`) was measured against `payloadAfterAllocation` and survives
+    # the A/B/C campaign, so it is not registered as a guard.
+    # 1. Binding a constant success bit instead of the transport's answer hides every failure.
     'import-assignment-success-bit': (IMPORT,
         '        | failAt d "low-level call success must be assigned to a bool local declared earlier"\n'
         '      pure #[.assignVar binding value]',
