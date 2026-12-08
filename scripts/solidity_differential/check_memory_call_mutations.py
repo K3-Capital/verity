@@ -37,6 +37,9 @@ VOID = ('solidity_differential.check_interface_void_call', '--transactions', '25
 VALUE_FREE = ('solidity_differential.check_yul_memory_call', '--variant', 'value-free',
               '--transactions', '96', '--seed', '2531',
               'Contracts.SolidityImportSmoke.ValueFreeLowLevelCallSequenceModel')
+ASSIGNMENT = ('solidity_differential.check_yul_memory_call', '--variant', 'assignment',
+              '--transactions', '112', '--seed', '2531',
+              'Contracts.SolidityImportSmoke.LowLevelCallAssignmentSequenceModel')
 ECRECOVER = ('solidity_differential.check_ecrecover', '--transactions', '200', '--seed', '2698',
              'Contracts.SolidityImportSmoke.EcrecoverSequenceModel')
 SIGNATURE = ('solidity_differential.check_signature_calldata', '--transactions', '200', '--seed', '2920',
@@ -302,6 +305,26 @@ MUTANTS = {
         '            failAt d "reassigned low-level staticcall',
         ('rejection', 'solidity_differential.check_low_level_staticcall_rejections',
          'staticcall-reassigned-data')),
+    # Low-level call results assigned to pre-declared locals (`CallResultBinding.assign`):
+    # 1. Rounding the returndata allocation down to 30 bytes under-allocates a 31- or 33-byte
+    #    answer, so `ret` and everything read after it diverge on the A/B/C campaign.
+    'import-assignment-returndata-rounding': (IMPORT,
+        '(.add (.localVar size) (.literal 31)) (.literal 32))',
+        '(.add (.localVar size) (.literal 30)) (.literal 32))', ASSIGNMENT),
+    # 2. Binding a constant success bit instead of the transport's answer hides every failure.
+    'import-assignment-success-bit': (IMPORT,
+        '        | failAt d "low-level call success must be assigned to a bool local declared earlier"\n'
+        '      pure #[.assignVar binding value]',
+        '        | failAt d "low-level call success must be assigned to a bool local declared earlier"\n'
+        '      pure #[.assignVar binding (.literal 1)]', ASSIGNMENT),
+    # 3. Dropping the declaration/assignment exclusivity admits a buffer bound twice.
+    'import-assignment-reassigned-guard': (IMPORT,
+        '  if (← get).bodyAssigned.contains id then\n'
+        '    failAt d "reassigned call return data locals are outside this slice"',
+        '  if false then\n'
+        '    failAt d "reassigned call return data locals are outside this slice"',
+        ('rejection', 'solidity_differential.check_low_level_staticcall_rejections',
+         'assignment-reassigned-declaration')),
     'import-staticcall-yul-mload-guard': (IMPORT,
         '  checkYulByteWordLoads lowered.1\n',
         '  pure ()\n',

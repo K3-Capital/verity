@@ -16,6 +16,10 @@ MESSAGES = {
     'external': 'external contract calls are outside this slice',
     'this-member': 'member {member} of this is outside this slice',
     'reassigned': 'reassigned low-level staticcall return data is outside this slice',
+    'assign-reassigned': 'reassigned call return data locals are outside this slice',
+    'assign-success': 'low-level call success must be assigned to a bool local declared earlier',
+    'assign-options': 'low-level call options other than a single `value` are outside this slice',
+    'assign-order': 'low-level call operands require explicit evaluation-order support',
     'payload': 'low-level staticcall payload must be bytes memory, found {found}',
     'yul-mload': 'Yul word load from low-level staticcall return data is outside this slice',
     'effectful-abi': 'effectful ABI encoding argument is unsupported',
@@ -66,9 +70,40 @@ CASES = [
      ('token.staticcall{gas: 5000}', 'options', 'FunctionCallOptions', {})),
     ('staticcall-statement', 'token.staticcall(abi.encode(h)); ok = true;',
      ('token.staticcall', 'external', 'MemberAccess', {})),
+    # `(s, r) = ...` over locals declared earlier is admitted (the assignment form); the
+    # near misses below pin the slice's edges.
     ('staticcall-assignment',
      'bool s; bytes memory r; (s, r) = token.staticcall(abi.encode(h)); ok = s;',
-     ('token.staticcall', 'external', 'MemberAccess', {})),
+     None),
+    ('assignment-call',
+     'bool s; bytes memory r; (s, r) = token.call(abi.encode(h)); ok = s;',
+     None),
+    ('assignment-value-call',
+     'bool s; bytes memory r; (s, r) = token.call{value: 1}(abi.encode(h)); ok = s;',
+     None),
+    ('assignment-success-only',
+     'bool s; (s, ) = token.call(abi.encode(h)); ok = s;',
+     None),
+    ('assignment-data-only',
+     'bytes memory r; (, r) = token.call(abi.encode(h)); ok = r.length > 0;',
+     None),
+    ('assignment-rebound',
+     'bool s; bytes memory r; (s, r) = token.call(abi.encode(h)); '
+     '(s, r) = token.staticcall(abi.encode(h)); ok = s;',
+     None),
+    ('assignment-reassigned-declaration',
+     '(bool s, bytes memory r) = token.call(abi.encode(h)); '
+     '(s, r) = token.call(abi.encode(h)); ok = s;',
+     ('bytes memory r)', 'assign-reassigned', 'VariableDeclaration', {})),
+    ('assignment-storage-target',
+     'bool s; bytes memory r; (flag, r) = token.call(abi.encode(h)); ok = s;',
+     ('flag, r)', 'assign-success', 'Identifier', {})),
+    ('assignment-gas-option',
+     'bool s; bytes memory r; (s, r) = token.call{gas: 5000}(abi.encode(h)); ok = s;',
+     ('token.call{gas: 5000}', 'assign-options', 'FunctionCallOptions', {})),
+    ('assignment-effectful-operand',
+     'bool s; bytes memory r; (s, r) = token.call(abi.encode(h = bytes32(0))); ok = s;',
+     ('abi.encode(h = bytes32(0))', 'assign-order', 'FunctionCall', {})),
     ('staticcall-reassigned-data', '(bool s, bytes memory r) = token.staticcall(abi.encode(h)); '
      'r = abi.encode(s); ok = r.length > 0;',
      ('bytes memory r)', 'reassigned', 'VariableDeclaration', {})),
@@ -119,7 +154,8 @@ def source(body):
     hook = 'interface IHook { function hook() external; }\n\n' if 'IHook(' in body else ''
     return ('// SPDX-License-Identifier: MIT\npragma solidity 0.8.34;\n\n'
             f'{header}{hook}'
-            'contract C {\n    struct Box { bytes4 selector; }\n    uint256 private stored;\n\n'
+            'contract C {\n    struct Box { bytes4 selector; }\n    uint256 private stored;\n'
+            '    bool private flag;\n\n'
             '    function g() external view returns (uint256) {\n        return stored;\n    }\n\n'
             '    function f(address token, bytes32 h) external returns (bool ok) {\n'
             f'        {body}\n'

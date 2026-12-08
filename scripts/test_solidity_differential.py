@@ -312,6 +312,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "value-call-post-state-value-call-before-struct-mapping-write",
     "value-call-post-state-value-call-then-write",
     "value-free-low-level-call",
+    "low-level-call-assignment",
     "yul-array-length-shrink",
     "yul-array-length-shrink-negative",
     "yul-array-length-shrink-rejections",
