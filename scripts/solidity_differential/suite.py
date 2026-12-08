@@ -305,6 +305,11 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('early-return-helper-rejections', ['-m',
         'solidity_differential.check_early_return_helper_rejections',
         '--output', str(output / 'early-return-helper-rejections')]))
+    checks.append(('terminal-forward', ['-m', 'solidity_differential.check_terminal_forward',
+        '--output', str(output / 'terminal-forward')]))
+    checks.append(('terminal-forward-rejections', ['-m',
+        'solidity_differential.check_terminal_forward_rejections',
+        '--output', str(output / 'terminal-forward-rejections')]))
     checks.append(('transient-structured-assembly', ['-m',
         'solidity_differential.check_transient_structured_assembly',
         '--transactions', str(max(96, min(transactions, 128))), '--seed', str(seed),

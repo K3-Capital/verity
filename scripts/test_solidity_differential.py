@@ -317,6 +317,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "root-mutable-slice",
     "early-return-helper",
     "early-return-helper-rejections",
+    "terminal-forward",
+    "terminal-forward-rejections",
     "yul-array-length-shrink",
     "yul-array-length-shrink-negative",
     "yul-array-length-shrink-rejections",

@@ -2079,6 +2079,41 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
               else
                 set savedEnv
         failAt j "unsupported Yul builtin mload"
+      if fname == "delegatecall" then
+        unless args.size == 6 do failAt j "Yul delegatecall expects 6 arguments"
+        let gasArg := args[0]!
+        let forwardsGas ← do
+          if (← mKind gasArg) != "YulFunctionCall" then pure false
+          else pure ((← mStr (← mField (← mField gasArg "functionName") "name")) == "gas" &&
+            (← mArr (← mField gasArg "arguments")).isEmpty)
+        unless forwardsGas do
+          failAt gasArg "Yul delegatecall must forward gas(); the call boundary supplies the allowance"
+        -- operands: target, input offset and size, output offset and size.
+        let operands := args.extract 1 6
+        let mut xs : Array Expr := #[]
+        for operand in operands do
+          let v ← match ← yulBytePayloadAddress? operand with
+            | some v => pure v
+            | none => lowerYul operand lowerUser?
+          unless v.pre.isEmpty do failAt operand "Yul delegatecall operands must be effect-free"
+          xs := xs.push v.expr
+        let x (i : Nat) : Expr := xs.getD i (.literal 0)
+        checkYulCallRange operands[1]! operands[2]! (x 1) (x 2) yulReservedMemoryEnd
+          "Yul delegatecall input must be a bytes memory payload or bytes this block wrote below 0x80"
+        checkYulCallRange operands[3]! operands[4]! (x 3) (x 4) 0x40
+          "Yul delegatecall output must be a bytes memory payload or scratch bytes this block wrote below 0x40"
+        if !(x 4 matches .literal 0) then
+          if let some (outDeclId, outPtrVar) ← yulBytePayloadTarget? operands[3]! then
+            modify fun e =>
+              let clearedBufs := match e.byteBuffers.find? outDeclId with
+                | some b => e.byteBuffers.insert outDeclId { b with hasCreationCodePrefix := false }
+                | none => e.byteBuffers
+              { e with byteBuffers := clearedBufs,
+                       initcodeTemplates := e.initcodeTemplates.filter (· != outDeclId),
+                       clobberPtrVars := e.clobberPtrVars.push outPtrVar }
+        let result ← fresh
+        return { pre := #[.ecm (Compiler.ECM.YulMemoryDelegateCall.module result) xs.toList],
+                 expr := .bitAnd (.localVar result) (.literal 1) }
       if fname == "call" || fname == "staticcall" then
         let isStatic := fname == "staticcall"
         let arity := if isStatic then 6 else 7
@@ -2184,7 +2219,7 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
         failAt j "Yul create2 must be the whole value of a Yul assignment or variable declaration"
       let expectedArity? : Option Nat := match fname with
         | "caller" | "address" | "timestamp" | "number" | "chainid"
-        | "selfbalance" | "origin" | "calldatasize" => some 0
+        | "selfbalance" | "origin" | "calldatasize" | "callvalue" => some 0
         | "iszero" | "not" | "tload" | "sload" | "clz" => some 1
         | "add" | "sub" | "mul" | "div" | "sdiv" | "mod" | "smod" | "exp"
         | "and" | "or" | "xor" | "byte" | "shl" | "shr" | "sar" | "signextend"
@@ -2281,6 +2316,7 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
       | "selfbalance", #[] => pure { pre, expr := .selfBalance }
       | "origin", #[] => pure { pre, expr := .txOrigin }
       | "calldatasize", #[] => pure { pre, expr := .calldatasize }
+      | "callvalue", #[] => pure { pre, expr := .msgValue }
       -- Unreachable while the arity table above omits them: Yul basefee() / gasprice() stay
       -- rejected until a differential route pins a base fee and a gas price (#2831).
       | "basefee", #[] => pure { pre, expr := .baseFee }
