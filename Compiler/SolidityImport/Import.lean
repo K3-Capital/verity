@@ -5506,9 +5506,67 @@ private partial def stmtContainsPlaceholder (s : Json) : M Bool := do
       stmtContainsPlaceholder (← mField s "body")
   | _ => pure false
 
+/-- Syntactically, whether `s` contains a `return` anywhere below it: blocks, `if`
+branches, loop bodies and `try` clauses. Mirrors `stmtContainsReturnGo`. -/
+private partial def stmtContainsReturnM (s : Json) : M Bool := do
+  match ← mKind s with
+  | "Return" => pure true
+  | "Block" | "UncheckedBlock" =>
+      (← mArr (← mField s "statements")).anyM stmtContainsReturnM
+  | "IfStatement" =>
+      let yes ← stmtContainsReturnM (← mField s "trueBody")
+      let no ← match field? s "falseBody" with
+        | some j => if j.isNull then pure false else stmtContainsReturnM j
+        | none => pure false
+      pure (yes || no)
+  | "ForStatement" | "WhileStatement" | "DoWhileStatement" =>
+      stmtContainsReturnM (← mField s "body")
+  | "TryStatement" =>
+      (← mArr (← mField s "clauses")).anyM fun c => do
+        stmtContainsReturnM (← mField c "block")
+  | _ => pure false
+
+/-- Syntactically, whether `s` contains the jump statement `kind` (`"Break"` or
+`"Continue"`) without entering a nested loop body. Mirrors `stmtContainsJumpGo`. -/
+private partial def stmtContainsJumpM (kind : String) (s : Json) : M Bool := do
+  let k ← mKind s
+  if k == kind then return true
+  match k with
+  | "Block" | "UncheckedBlock" =>
+      (← mArr (← mField s "statements")).anyM (stmtContainsJumpM kind)
+  | "IfStatement" =>
+      let yes ← stmtContainsJumpM kind (← mField s "trueBody")
+      let no ← match field? s "falseBody" with
+        | some j => if j.isNull then pure false else stmtContainsJumpM kind j
+        | none => pure false
+      pure (yes || no)
+  | "TryStatement" =>
+      (← mArr (← mField s "clauses")).anyM fun c => do
+        stmtContainsJumpM kind (← mField c "block")
+  | _ => pure false
+
+/-- Walk a block in statement order: `true` when a statement unconditionally reverts before
+any statement that carries a `return` (also from a loop body), a `break` or a `continue` — those
+leave a path a later revert does not cover, so the block is not unconditionally reverting.
+`childReverts` is `stmtAlwaysReverts visited`. -/
+private partial def blockAlwaysRevertsFrom (childReverts : Json → M Bool) (stmts : Array Json)
+    (index : Nat) : M Bool := do
+  if index < stmts.size then
+    let child := stmts[index]!
+    if ← childReverts child then return true
+    if (← stmtContainsReturnM child) || (← stmtContainsJumpM "Break" child) ||
+        (← stmtContainsJumpM "Continue" child) then
+      return false
+    blockAlwaysRevertsFrom childReverts stmts (index + 1)
+  else
+    return false
+
 /-- Syntactic definite revert: every path through `s` unconditionally reverts,
     including calls to builtin `revert(...)` and resolved internal/private helpers
-    whose bodies unconditionally revert. -/
+    whose bodies unconditionally revert. A block is decided in statement order — a
+    `return`, `break` or `continue` before the trailing revert leaves a path the
+    revert does not cover, so the block is not unconditionally reverting — the same
+    rule `stmtAlwaysRevertsGo` applies. -/
 private partial def stmtAlwaysReverts (visited : List Nat) (s : Json) : M Bool := do
   match ← mKind s with
   | "RevertStatement" => pure true
@@ -5525,8 +5583,7 @@ private partial def stmtAlwaysReverts (visited : List Nat) (s : Json) : M Bool :
       let fn := field? expr "functionName" |>.getD Json.null
       pure (optStr fn "nodeType" == some "YulIdentifier" && optStr fn "name" == some "revert")
   | "Block" | "UncheckedBlock" =>
-      let stmts ← mArr (← mField s "statements")
-      stmts.anyM (stmtAlwaysReverts visited)
+      blockAlwaysRevertsFrom (stmtAlwaysReverts visited) (← mArr (← mField s "statements")) 0
   | "IfStatement" =>
       let yes ← stmtAlwaysReverts visited (← mField s "trueBody")
       let no ← match field? s "falseBody" with
@@ -24849,6 +24906,11 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String)
         restoreScopeEnd s
         lowerHelperFrom rest retName inTail
     | "VariableDeclarationStatement" =>
+        -- A low-level call declaration binds its whole statement sequence here too, as it
+        -- does in a void helper and in a root body.
+        if let some (callStmts, consumed) ← lowerLowLevelCallSequence? s rest then
+          let (tail, result) ← lowerHelperFrom (rest.drop consumed) retName inTail
+          return (callStmts ++ tail, result)
         let pre ← lowerLocal s
         let (tail, result) ← lowerHelperFrom rest retName inTail
         pure (pre ++ tail, result)

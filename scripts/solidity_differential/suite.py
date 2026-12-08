@@ -296,6 +296,15 @@ def stateful_campaign(output, transactions, seed, jobs=1):
         'solidity_differential.check_yul_memory_call', '--variant', 'assignment',
         '--transactions', str(max(128, min(transactions, 160))), '--seed', str(seed),
         '--output', str(output / 'low-level-call-assignment')]))
+    checks.append(('root-mutable-slice', ['-m',
+        'solidity_differential.check_root_mutable_slice',
+        '--output', str(output / 'root-mutable-slice')]))
+    checks.append(('early-return-helper', ['-m',
+        'solidity_differential.check_early_return_helper',
+        '--output', str(output / 'early-return-helper')]))
+    checks.append(('early-return-helper-rejections', ['-m',
+        'solidity_differential.check_early_return_helper_rejections',
+        '--output', str(output / 'early-return-helper-rejections')]))
     checks.append(('transient-structured-assembly', ['-m',
         'solidity_differential.check_transient_structured_assembly',
         '--transactions', str(max(96, min(transactions, 128))), '--seed', str(seed),

@@ -306,6 +306,19 @@ MUTANTS = {
         ('rejection', 'solidity_differential.check_low_level_staticcall_rejections',
          'staticcall-reassigned-data')),
     # Low-level call results assigned to pre-declared locals (`CallResultBinding.assign`):
+    # The block rule of the definite-revert analysis: dropping the sequential stop at a
+    # `return`/`break`/`continue` restores `stmts.anyM`, so a helper that returns on one path
+    # and reverts on another is treated as always reverting and the caller's next statement is
+    # rejected. The `early-return-helper-caller` positive control must fail with that
+    # diagnostic.
+    'import-stmt-always-reverts-order': (IMPORT,
+        '    if (← stmtContainsReturnM child) || (← stmtContainsJumpM "Break" child) ||\n'
+        '        (← stmtContainsJumpM "Continue" child) then\n'
+        '      return false\n',
+        '    if false then\n'
+        '      return false\n',
+        ('positive_control', 'solidity_differential.check_early_return_helper_rejections',
+         'early-return-helper-caller', 'statement after root return')),
     # The returndata sequence itself (`extractReturndataInto`) is shared by every call form
     # after the refactor, so it is mutated on the declaration campaigns that already own it
     # (`import-value-free-call-returndata-size`, `import-staticcall-returndata-copy`); a

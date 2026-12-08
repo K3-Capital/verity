@@ -36,6 +36,9 @@ def respond (oracles : List (Nat × Nat)) (reverting sinks : List Nat) (request 
       | none =>
         if reverting.contains request.target then .revert [] []
         else .success world [] []
+    -- `create2` reaches no account here: the sink answers only `call`, and a program that
+    -- never creates is what the campaign's fixtures exercise.
+    | .create2 => .success world [] []
     | .call =>
       if sinks.contains request.target then
         let slot := fun index => (world.storageWords (.contractSlot request.target index)).val
