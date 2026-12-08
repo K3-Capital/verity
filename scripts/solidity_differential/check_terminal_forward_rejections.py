@@ -48,6 +48,12 @@ CASES = [
      'assembly { ok := delegatecall(gas(), target, add(payload, 0x20), mload(payload), 0, 0) } '
      'stored = 1;',
      ('function f(address target, bytes memory payload)', 'post-call-write', 'FunctionDefinition')),
+    # The same delegate inside a loop is not a self-dispatch `multicall` loop: it stays an
+    # arbitrary interaction and the loop body is rejected, not admitted as a batch.
+    ('delegatecall-in-loop',
+     'for (uint256 i = 0; i < 2; i++) { assembly { ok := delegatecall(gas(), target, '
+     'add(payload, 0x20), mload(payload), 0, 0) } }',
+     ('function f(address target, bytes memory payload)', 'post-call-write', 'FunctionDefinition')),
 ]
 
 PIPELINES = {'via-ir': 'true', 'legacy': 'false'}

@@ -34,7 +34,7 @@ SETTINGS = {'evmVersion': 'osaka', 'viaIR': True, 'optimizer': {'enabled': True,
 # Driver order -> solc's canonical signature.
 ROOTS = [
     ('valueOf', 'valueOf()'),
-    ('forward', 'forward(address,bytes)'),
+    ('forward', 'forward(address,uint256)'),
     ('stored', 'stored()'),
 ]
 # (function, ABI types, values, sent value, expected) — `returns`/`total` asserted on every route.

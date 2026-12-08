@@ -17,7 +17,8 @@ contract TerminalForward {
 
     /// A `delegatecall(gas(), target, ...)` over a `bytes memory` payload: the result is the
     /// child's success bit, and the child runs in this frame's context.
-    function forward(address target, bytes memory payload) external returns (uint256 ok) {
+    function forward(address target, uint256 word) external returns (uint256 ok) {
+        bytes memory payload = abi.encode(word);
         assembly {
             ok := delegatecall(gas(), target, add(payload, 0x20), mload(payload), 0, 0)
         }

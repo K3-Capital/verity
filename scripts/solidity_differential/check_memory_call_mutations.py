@@ -553,7 +553,8 @@ MUTANTS = {
          'clobbered-creation-code-loop-mcopy')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
-           'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.CallResponderMocks',
+           'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',
+           'Compiler.SolidityImport.CallResponderMocks',
            'Compiler.SolidityImport.ReentrantCallResponderMocks',
            'Compiler.SolidityImport.StaticOracleMocks',
            'Compiler.Codegen', 'Compiler.Yul.PrettyPrint']

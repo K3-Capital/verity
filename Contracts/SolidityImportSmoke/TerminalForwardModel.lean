@@ -13,7 +13,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "TerminalFor
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract TerminalForward
   function valueOf()
-  function forward(address,bytes)
+  function forward(address,uint256)
   function stored()
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle
