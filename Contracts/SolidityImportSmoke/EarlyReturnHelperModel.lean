@@ -14,6 +14,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "EarlyReturn
   function run(uint256)
   function tail(uint256)
   function poke(address,uint256)
+  function pass(uint256)
   function last()
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle

@@ -24,8 +24,14 @@ MESSAGES = {
 # name, body of `f`, expected: None (positive control) or
 # (marker, message key, construct).
 CASES = [
-    # A helper that returns on one path and reverts on another: the caller continues.
+    # A helper that returns on one path and reverts on another, called as a statement: the
+    # caller continues. The call is an `ExpressionStatement`, so the root walk asks
+    # `stmtAlwaysReverts` about it and the block rule decides.
     ('early-return-helper-caller',
+     'gate(flag ? 0 : 5); stored = 7; ok = true;',
+     None),
+    # The same helper through a declaration initializer.
+    ('early-return-helper-declaration',
      'uint256 v = pick(flag ? 0 : 5); stored = v; ok = v == 7;',
      None),
     # The same two statements in the root body: the guarded `return` leaves a live path.
@@ -41,6 +47,10 @@ CASES = [
     ('helper-revert-then-statement',
      'always(); stored = 3;',
      ('stored = 3;', 'after-root-return', 'ExpressionStatement')),
+    # Inside a scalar-returning helper the same protocol stops at its own revert.
+    ('helper-statement-after-revert',
+     'uint256 v = helper(); stored = v;',
+     ('return 1;', 'after-helper-revert', 'Return')),
 ]
 
 PIPELINES = {'via-ir': 'true', 'legacy': 'false'}
@@ -54,8 +64,16 @@ HELPER_SOURCE = ('// SPDX-License-Identifier: MIT\npragma solidity 0.8.34;\n\n'
                  '        if (a == 0) return 7;\n'
                  '        revert Late(a);\n'
                  '    }\n\n'
+                 '    function gate(uint256 a) internal pure {\n'
+                 '        if (a == 0) return;\n'
+                 '        revert Late(a);\n'
+                 '    }\n\n'
                  '    function always() internal pure {\n'
                  '        revert Late(0);\n'
+                 '    }\n\n'
+                 '    function helper() internal returns (uint256) {\n'
+                 '        always();\n'
+                 '        return 1;\n'
                  '    }\n\n'
                  '    function f(bool flag) external {\n'
                  '        BODY\n'

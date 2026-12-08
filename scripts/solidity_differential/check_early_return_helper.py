@@ -40,6 +40,9 @@ PLAN = [
     # A low-level call declaration inside a scalar helper: the target has no code, so the call
     # succeeds with empty return data, the helper returns 0 and the caller stores it.
     ('poke(address,uint256)', ['address', 'uint256'], ['0x' + '00' * 19 + '77', 3], 'ok', 0, 0),
+    # A void helper called as a statement: it returns on one path and reverts on the other.
+    ('pass(uint256)', ['uint256'], [0], 'ok', 9, 9),
+    ('pass(uint256)', ['uint256'], [4], 'revert', None, 9),
 ]
 
 
@@ -51,7 +54,8 @@ def address(nonce):
 def selectors(identifiers):
     """Resolve every root signature, failing on a missing or ambiguous method identifier."""
     resolved = []
-    for signature in ('run(uint256)', 'tail(uint256)', 'poke(address,uint256)', 'last()'):
+    for signature in ('run(uint256)', 'tail(uint256)', 'poke(address,uint256)',
+                      'pass(uint256)', 'last()'):
         matches = [value for key, value in identifiers.items() if key == signature]
         if len(matches) != 1:
             raise HarnessError(

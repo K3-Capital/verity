@@ -23,6 +23,19 @@ contract EarlyReturnHelperFixture {
         return v;
     }
 
+    // A void helper that returns on one path and reverts on another, called as a statement:
+    // the root walk asks `stmtAlwaysReverts` about the call itself.
+    function gate(uint256 a) internal pure {
+        if (a == 0) return;
+        revert Late(a);
+    }
+
+    function pass(uint256 a) external returns (uint256) {
+        gate(a);
+        last = 9;
+        return last;
+    }
+
     // A scalar-returning helper that declares a low-level call's results: the declaration
     // binds its whole statement sequence inside the helper body.
     function peek(address token, uint256 a) internal returns (uint256) {
