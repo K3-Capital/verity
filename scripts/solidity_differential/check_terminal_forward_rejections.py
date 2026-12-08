@@ -21,6 +21,10 @@ MESSAGES = {
     'gas': 'Yul delegatecall must forward gas(); the call boundary supplies the allowance',
     'input': ('Yul delegatecall input must be a bytes memory payload or bytes this block wrote '
               'below 0x80'),
+    'post-call-write': ('storage reads, storage writes and logs after an external CALL are '
+                        'supported only when every external interaction of the function is a '
+                        'closed transport: another interaction follows a CALL that may re-enter '
+                        'this contract'),
 }
 
 # name, body of `f`, expected: None (positive control) or
@@ -38,6 +42,12 @@ CASES = [
     ('delegatecall-input-range',
      'assembly { ok := delegatecall(gas(), target, 0x99, 32, 0, 0) }',
      ('0x99', 'input', 'YulLiteral')),
+    # An arbitrary-target delegate opens a reentrancy window: a storage write after it is
+    # rejected rather than treated as the closed self-dispatch the `multicall` loop allows.
+    ('delegatecall-post-call-write',
+     'assembly { ok := delegatecall(gas(), target, add(payload, 0x20), mload(payload), 0, 0) } '
+     'stored = 1;',
+     ('function f(address target, bytes memory payload)', 'post-call-write', 'FunctionDefinition')),
 ]
 
 PIPELINES = {'via-ir': 'true', 'legacy': 'false'}

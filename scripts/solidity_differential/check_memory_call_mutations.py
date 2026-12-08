@@ -311,6 +311,21 @@ MUTANTS = {
     # and reverts on another is treated as always reverting and the caller's next statement is
     # rejected. The `early-return-helper-caller` positive control must fail with that
     # diagnostic.
+    # `callvalue()` must be the frame's value, not a constant.
+    'import-yul-callvalue-zero': (IMPORT,
+        '      | "callvalue", #[] => pure { pre, expr := .msgValue }\n',
+        '      | "callvalue", #[] => pure { pre, expr := .literal 0 }\n',
+        ('guard_check', 'Contracts/SolidityImportSmoke/TerminalForwardChecks.lean',
+         'runAt "valueOf" [] 5')),
+    # The self-only exceptions must require `address(this)` as the delegate target.
+    'import-self-delegate-target': (TRANSPORT,
+        '  isClosedSelfDelegateCall mod &&\n'
+        '    (match args with\n'
+        '     | .contractAddress :: _ => true\n'
+        '     | _ => false)\n',
+        '  isClosedSelfDelegateCall mod\n',
+        ('guard_check', 'Contracts/SolidityImportSmoke/TerminalForwardChecks.lean',
+         'isClosedSelfDelegateCallTo')),
     'import-stmt-always-reverts-order': (IMPORT,
         '    if (← stmtContainsReturnM child) || (← stmtContainsJumpM "Break" child) ||\n'
         '        (← stmtContainsJumpM "Continue" child) then\n'
