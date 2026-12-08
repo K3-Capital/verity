@@ -86,6 +86,18 @@ contract LowLevelCallAssignmentFixture {
         return ret.length;
     }
 
+    // The payload bytes after a later allocation: `extract_returndata` allocates
+    // `32 + roundUp(returndatasize())` at the free pointer, so a short answer's allocation
+    // must leave the pointer where solc does or the next allocation clobbers `ret`.
+    function payloadAfterAllocation(address target, uint256 a) external returns (bytes32) {
+        bool ok;
+        bytes memory ret;
+        (ok, ret) = target.call(abi.encodeWithSelector(PROBE, a));
+        bytes memory pad = abi.encode(a, a);
+        lastWord = keccak256(abi.encodePacked(ret, pad, ok));
+        return lastWord;
+    }
+
     // `address(this).delegatecall(payload)` in assignment position. The callee runs in this
     // contract's context, so the caller writes no storage after it.
     function delegated(bytes memory payload) external returns (bool, uint256) {

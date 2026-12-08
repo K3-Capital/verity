@@ -18,6 +18,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "LowLevelCal
   function probeStatic(address,uint256)
   function reuse(address,address,uint256)
   function forwarded(address,uint256)
+  function payloadAfterAllocation(address,uint256)
   function delegated(bytes)
   function ping(uint256)
   function calls()

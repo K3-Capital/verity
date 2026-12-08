@@ -306,8 +306,10 @@ MUTANTS = {
         ('rejection', 'solidity_differential.check_low_level_staticcall_rejections',
          'staticcall-reassigned-data')),
     # Low-level call results assigned to pre-declared locals (`CallResultBinding.assign`):
-    # 1. Rounding the returndata allocation down to 30 bytes under-allocates a 31- or 33-byte
-    #    answer, so `ret` and everything read after it diverge on the A/B/C campaign.
+    # 1. `roundUp(size)` becomes `(size + 30) / 32`, which under-allocates exactly when
+    #    `size % 32 == 1` (a 1-, 33-, 65-byte answer): the free pointer advances one word too
+    #    few, so the next allocation clobbers byte 0 of `ret` (`payloadAfterAllocation`), and
+    #    the module's own field readers would still see the right length.
     'import-assignment-returndata-rounding': (IMPORT,
         '(.add (.localVar size) (.literal 31)) (.literal 32))',
         '(.add (.localVar size) (.literal 30)) (.literal 32))', ASSIGNMENT),
@@ -431,9 +433,9 @@ MUTANTS = {
         '      [target.expr, payloadPtr.expr, (.add payloadSize.expr (.literal 1)), .literal 0,'
         ' .literal 0])', VALUE_FREE),
     'import-value-free-call-returndata-size': (IMPORT,
-        '  return #[\n    .letVar size .returndataSize,\n    .letVar pointer (.literal 0x80),',
-        '  return #[\n    .letVar size (.add .returndataSize (.literal 1)),\n'
-        '    .letVar pointer (.literal 0x80),', VALUE_FREE),
+        '  return #[\n    bindValue size .returndataSize,\n    bindValue pointer (.literal 0x80),',
+        '  return #[\n    bindValue size (.add .returndataSize (.literal 1)),\n'
+        '    bindValue pointer (.literal 0x80),', VALUE_FREE),
     'import-value-free-call-validation-guard': (IMPORT,
         'unless ← isOptionalBoolValidation validation dataId do',
         'unless true do', VALUE_FREE),

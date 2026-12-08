@@ -20,6 +20,10 @@ MESSAGES = {
     'assign-success': 'low-level call success must be assigned to a bool local declared earlier',
     'assign-options': 'low-level call options other than a single `value` are outside this slice',
     'assign-order': 'low-level call operands require explicit evaluation-order support',
+    'assign-nonliteral': 'call return data must be assigned to a non-literal bytes memory local',
+    'assign-delegatecall-reassigned':
+        'reassigned self-delegatecall return data is outside this slice',
+    'zero-slot': 'Yul word load from a default-empty or struct bytes buffer is outside this slice',
     'payload': 'low-level staticcall payload must be bytes memory, found {found}',
     'yul-mload': 'Yul word load from low-level staticcall return data is outside this slice',
     'effectful-abi': 'effectful ABI encoding argument is unsupported',
@@ -104,6 +108,27 @@ CASES = [
     ('assignment-effectful-operand',
      'bool s; bytes memory r; (s, r) = token.call(abi.encode(h = bytes32(0))); ok = s;',
      ('abi.encode(h = bytes32(0))', 'assign-order', 'FunctionCall', {})),
+    # The assignment form carries the same word-load barriers as the declaration form, and the
+    # zero-slot taint is flow-insensitive: a conditional rebind does not clear it.
+    ('assignment-yul-mload',
+     'bool s; bytes memory r; (s, r) = token.call(abi.encode(h)); '
+     'bytes32 w; assembly { w := mload(add(r, 0x20)) } ok = s && w != bytes32(0);',
+     ('mload(add(r, 0x20))', 'yul-mload', 'YulFunctionCall', {})),
+    ('assignment-delegatecall-conditional-mload',
+     'bytes memory r; bool s; bytes memory p = abi.encodeWithSelector(C.g.selector); '
+     'if (h != bytes32(0)) { (s, r) = address(this).delegatecall(p); } '
+     'bytes32 w; assembly { w := mload(add(r, 0x20)) } ok = s && w != bytes32(0);',
+     ('mload(add(r, 0x20))', 'zero-slot', 'YulFunctionCall', {})),
+    # Declaration/assignment exclusivity also holds for the self-delegatecall declaration.
+    ('assignment-delegatecall-declaration-reassigned',
+     'bytes memory p = abi.encodeWithSelector(C.g.selector); '
+     '(bool s2, bytes memory r2) = address(this).delegatecall(p); '
+     '(s2, r2) = token.call(p); ok = s2;',
+     ('bytes memory r2)', 'assign-delegatecall-reassigned', 'VariableDeclaration', {})),
+    # A literal-initialised buffer is not a rebindable target.
+    ('assignment-literal-target',
+     'bool s; bytes memory r = ""; (s, r) = token.call(abi.encode(h)); ok = s;',
+     ('r) = token.call', 'assign-nonliteral', 'Identifier', {})),
     ('staticcall-reassigned-data', '(bool s, bytes memory r) = token.staticcall(abi.encode(h)); '
      'r = abi.encode(s); ok = r.length > 0;',
      ('bytes memory r)', 'reassigned', 'VariableDeclaration', {})),

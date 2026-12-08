@@ -294,7 +294,7 @@ def stateful_campaign(output, transactions, seed, jobs=1):
         '--output', str(output / 'value-free-low-level-call')]))
     checks.append(('low-level-call-assignment', ['-m',
         'solidity_differential.check_yul_memory_call', '--variant', 'assignment',
-        '--transactions', str(max(112, min(transactions, 144))), '--seed', str(seed),
+        '--transactions', str(max(128, min(transactions, 160))), '--seed', str(seed),
         '--output', str(output / 'low-level-call-assignment')]))
     checks.append(('transient-structured-assembly', ['-m',
         'solidity_differential.check_transient_structured_assembly',

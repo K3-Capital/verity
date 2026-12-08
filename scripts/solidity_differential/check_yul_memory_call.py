@@ -295,12 +295,16 @@ def assignment_transactions_for(count, seed, caller, responders):
         add('probeStatic(address,uint256)', ['address', 'uint256'], [target, a])
         add('reuse(address,address,uint256)', ['address', 'address', 'uint256'],
             [target, targets[(index + 1) % len(targets)], a])
+        add('payloadAfterAllocation(address,uint256)', ['address', 'uint256'], [target, a])
         add('delegated(bytes)', ['bytes'], [ping_payload(a)])
+    # An underfunded `call{value: v}`: the transfer fails before the target runs.
+    add('callValue(address,uint256,uint256)', ['address', 'uint256', 'uint256'],
+        [targets[0], VALUE_INITIAL_BALANCE + 1, 7])
     add('calls()', [], [])
     add('lastWord()', [], [])
     add('lastLength()', [], [])
     while len(calls) < count:
-        choice = rng.randrange(9)
+        choice = rng.randrange(10)
         target = rng.choice(targets)
         a = rng.getrandbits(16)
         if choice == 0:
@@ -320,6 +324,8 @@ def assignment_transactions_for(count, seed, caller, responders):
             add('reuse(address,address,uint256)', ['address', 'address', 'uint256'],
                 [target, rng.choice(targets), a])
         elif choice == 7:
+            add('payloadAfterAllocation(address,uint256)', ['address', 'uint256'], [target, a])
+        elif choice == 8:
             add('delegated(bytes)', ['bytes'], [ping_payload(a)])
         else:
             add('lastLength()', [], [])
@@ -445,8 +451,8 @@ def main():
         print(f'Yul memory value-free call A/B/C agree: {output}')
         return 0
     if args.variant == 'assignment':
-        minimum = 8 * (len(RESPONDERS) + 2) + 3
-        transactions = args.transactions if args.transactions is not None else 112
+        minimum = 9 * (len(RESPONDERS) + 2) + 4
+        transactions = args.transactions if args.transactions is not None else 128
         if transactions < minimum:
             parser.error(f'at least {minimum} transactions cover every account and assignment shape')
         output = (args.output.resolve() if args.output else
@@ -455,7 +461,10 @@ def main():
         code, _ = campaign(output, ASSIGN_FIXTURE.read_text(), ASSIGN_DRIVER.read_text(),
                            transactions, args.seed, args.shrink_attempts,
                            contract='LowLevelCallAssignmentFixture', anchor=ASSIGN_ANCHOR,
-                           plan=assignment_transactions_for)
+                           plan=assignment_transactions_for,
+                           responder_contract='RecordingValueCallResponder',
+                           program='recording-value-call-responder-v1',
+                           self_balance=VALUE_INITIAL_BALANCE)
         if code:
             raise SystemExit(f'low-level call assignment divergence: {output}')
         write_json(output / 'summary.json', {'passed': True, 'variant': 'assignment',

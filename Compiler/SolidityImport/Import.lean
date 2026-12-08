@@ -18445,8 +18445,10 @@ private partial def bindCallSuccess (mode : CallResultBinding) (d : Json) (value
       pure #[.assignVar binding value]
 
 /-- The `pointer` / `size` bindings of a `bytes memory` local declared earlier, which an
-assignment rebinds: it must be a byte buffer whose two bindings are plain locals. A
-literal-backed or zero-slot-only buffer is not assignable. -/
+assignment rebinds: it must be a rebindable byte buffer (`nonLiteralByteLocals`) whose two
+bindings are plain locals. A literal-initialised buffer (`= ""`, `= hex"..."`) keeps its
+data outside the model's allocations and is not assignable, and neither is a buffer whose
+bindings are not locals. -/
 private partial def rebindableByteLocal (d : Json) : M (String × String) := do
   let ty ← mType d
   unless ty == "bytes" || ty == "bytes memory" do
@@ -18454,6 +18456,8 @@ private partial def rebindableByteLocal (d : Json) : M (String × String) := do
   let id ← refInt d
   unless id ≥ 0 do
     failAt d "call return data must be assigned to a bytes memory local declared earlier"
+  unless (← get).nonLiteralByteLocals.contains id.toNat do
+    failAt d "call return data must be assigned to a non-literal bytes memory local"
   let some buf := (← get).byteBuffers.find? id.toNat
     | failAt d "call return data must be assigned to a bytes memory local declared earlier"
   let (.localVar pointer, .localVar size) := (buf.pointer, buf.size)
@@ -18464,9 +18468,7 @@ private partial def rebindableByteLocal (d : Json) : M (String × String) := do
 materialized, as `data = <buffer>` does: both of the local's bindings are assigned. -/
 private partial def rebindCallBuffer (d : Json) (pointer size : Expr) : M (Array Stmt) := do
   let (pointerBinding, sizeBinding) ← rebindableByteLocal d
-  modify fun e =>
-    { e with encodingMemory := true,
-             zeroSlotByteDataBindings := e.zeroSlotByteDataBindings.filter (· != pointerBinding) }
+  modify fun e => { e with encodingMemory := true }
   return #[.assignVar pointerBinding pointer, .assignVar sizeBinding size]
 
 /-- Bind a low-level call's return data into the target local `d`: a declaration
@@ -18478,9 +18480,13 @@ private partial def bindCallReturndata (mode : CallResultBinding) (d : Json) : M
   | .declare => bindReturndataLocal d
   | .assign => do
       let (pointer, size) ← rebindableByteLocal d
+      -- `extract_returndata` leaves the tail of the last word unzeroed and points an empty
+      -- answer at `0x60`, so an inline-assembly word load over the buffer is rejected
+      -- (`checkYulByteWordLoads`), exactly as for a declaration-bound buffer.
       modify fun e =>
         { e with encodingMemory := true,
-                 zeroSlotByteDataBindings := e.zeroSlotByteDataBindings.filter (· != pointer) }
+                 unpaddedByteDataBindings := if e.unpaddedByteDataBindings.contains pointer then
+                   e.unpaddedByteDataBindings else e.unpaddedByteDataBindings.push pointer }
       extractReturndataInto .assign pointer size
 
 /-- `(bool success, bytes memory returndata) = target.call{value: v}(data);`, either
@@ -18847,6 +18853,8 @@ private partial def lowerStaticcallInto (s : Json) (results : Array Json)
         failAt d s!"low-level staticcall return data must be a bytes memory local, found {dTy}"
       match mode with
       | .declare => do
+          unless optStr d "storageLocation" == some "memory" do
+            failAt d "low-level staticcall return data must be a bytes memory local"
           let name ← mStr (← mField d "name")
           let id ← mNat (← mField d "id")
           if (← get).bodyAssigned.contains id then
@@ -18882,13 +18890,7 @@ private partial def lowerSelfDelegatecallInto (s : Json) (results : Array Json)
     let dTy ← mType dataDecl
     unless dTy == "bytes" || dTy == "bytes memory" do
       failAt dataDecl s!"self-delegatecall returndata binding must be a bytes memory local, found {dTy}"
-  let retBinding ← match mode with
-    | .declare =>
-        if successDecl.isNull then fresh
-        else do
-          let name ← mStr (← mField successDecl "name")
-          freshFor name
-    | .assign => fresh
+  let retBinding ← fresh
   let payloadBuf ← lowerEncodedBytes payload (encodeOnly := true)
   let mut out := payloadBuf.pre.push
     (.ecm (Compiler.ECM.YulMemoryDelegateCall.module retBinding)
@@ -18902,12 +18904,16 @@ private partial def lowerSelfDelegatecallInto (s : Json) (results : Array Json)
     modify fun e => { e with encodingMemory := true }
     match mode with
     | .declare => do
-        let retPtr ← freshFor (← mStr (← mField dataDecl "name"))
+        unless optStr dataDecl "storageLocation" == some "memory" do
+          failAt dataDecl "self-delegatecall returndata binding must be a bytes memory local"
+        let dName ← mStr (← mField dataDecl "name")
+        let dId ← mNat (← mField dataDecl "id")
+        if (← get).bodyAssigned.contains dId then
+          failAt dataDecl "reassigned self-delegatecall return data is outside this slice"
+        let retPtr ← freshFor dName
         out := out.push (.letVar retLen .returndataSize)
         out := out ++ (AbiEncoding.packedBuffer retPtr retFinish clearIdx (.localVar retLen)).toArray
         out := out.push (.returndataCopy (.localVar retPtr) (.literal 0) (.localVar retLen))
-        let dName ← mStr (← mField dataDecl "name")
-        let dId ← mNat (← mField dataDecl "id")
         let retained : EncodedBytes :=
           { pre := #[], pointer := .localVar retPtr, size := .localVar retLen }
         modify fun e =>
@@ -18927,9 +18933,7 @@ private partial def lowerSelfDelegatecallInto (s : Json) (results : Array Json)
                          .assignVar pointerBinding (.localVar retPtr),
                          .assignVar sizeBinding (.localVar retLen)]
         modify fun e =>
-          { e with unheaderedByteDataBindings := e.unheaderedByteDataBindings.push retPtr,
-                   zeroSlotByteDataBindings :=
-                     e.zeroSlotByteDataBindings.filter (· != pointerBinding) }
+          { e with unheaderedByteDataBindings := e.unheaderedByteDataBindings.push retPtr }
   return out
 
 /-- A statement `(success, returndata) = <low-level call>;` that rebinds locals the source
