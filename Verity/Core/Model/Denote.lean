@@ -139,6 +139,12 @@ def packedBitsValid (packed : PackedBits) : Bool :=
 def selectorWord (selector : Nat) : Nat :=
   (selector % Compiler.Constants.selectorModulus) * (2 ^ Compiler.Constants.selectorShift)
 
+/-- The 32 calldata bytes at `offset` of a raw payload, zero-filled past its end: the raw path
+reads the transaction's own bytes instead of a selector word plus a word list. -/
+def rawCalldataloadWord (bytes : List UInt8) (offset : Nat) : Nat :=
+  ((List.range 32).foldl (fun acc i => acc * 256 + (bytes.getD (offset + i) 0).toNat) 0) %
+    Compiler.Constants.evmModulus
+
 /-- Mirrors `Compiler.Proofs.YulGeneration.calldataloadWord` (pure arithmetic). -/
 def calldataloadWord (selector : Nat) (calldata : List Nat) (offset : Nat) : Nat :=
   if offset = 0 then
@@ -312,6 +318,10 @@ structure DenoteState where
   byteCallAdversary : Option (ByteExternalCall.Adversary Verity.ContractState Verity.StorageKey) := none
   /-- Gas allowance supplied by the call-boundary instrument, not estimated. -/
   byteCallGas : Option Nat := none
+  /-- The transaction's exact calldata bytes when this frame was entered through the raw byte
+      path. `none` keeps the legacy word-shaped calldata; `some []` is a genuinely empty payload,
+      which the word view cannot distinguish from an absent one. -/
+  rawCalldata : Option (List UInt8) := none
   /-- First-class in-place self-`delegatecall` dispatcher for `address(this).delegatecall`. -/
   selfDelegate : Option SelfDelegateHandler := none
   byteCallAccesses : List Verity.StorageKey := []
@@ -1261,7 +1271,9 @@ def evalExpr (oracle : DenoteOracle) (fields : List Field) (state : DenoteState)
       some (state.world.readTransient resolvedOffset).val
   | .calldataload offset => do
       let resolvedOffset ← evalExpr oracle fields state offset
-      some (calldataloadWord state.selector state.world.calldata resolvedOffset)
+      match state.rawCalldata with
+      | some bytes => some (rawCalldataloadWord bytes resolvedOffset)
+      | none => some (calldataloadWord state.selector state.world.calldata resolvedOffset)
   | .extcodesize addr => do
       let resolvedAddr ← evalExpr oracle fields state addr
       some (state.world.codeSize (resolvedAddr % Compiler.Constants.addressModulus)).val
@@ -2738,6 +2750,16 @@ def bindExternalParamsFrom (selector : Nat) (calldata : List Nat)
 def bindExternalParams (selector : Nat) (params : List Param) (calldata : List Nat) :
     Option Env :=
   DynamicAbi.bindExternalParams selector params calldata
+
+/-- Enter a frame through the raw byte path: the transaction's exact bytes drive `calldatasize()`
+and every `calldataload`, and the selector word is `none` below four bytes. The word-shaped
+`calldata` list is left empty: the raw view is the single source of truth for this frame. -/
+def withRawFrame (state : DenoteState) (bytes : List UInt8) : DenoteState :=
+  { state with
+    rawCalldata := some bytes
+    selector := if bytes.length < 4 then 0 else
+      ((bytes.take 4).foldl (fun acc b => acc * 256 + b.toNat) 0) % 2 ^ 32
+    world := { state.world with calldataSize := Verity.Core.Uint256.ofNat bytes.length } }
 
 def withTransactionContext (world : Verity.ContractState) (tx : DenoteTransaction) :
     Verity.ContractState :=

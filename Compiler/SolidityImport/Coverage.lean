@@ -245,10 +245,11 @@ mutual
 end
 
 theorem evalExpr_calldataload_arm (oracle : DenoteOracle) (fields : List Field)
-    (state : DenoteState) (offset : Expr) :
+    (state : DenoteState) (offset : Expr) (hraw : state.rawCalldata = none) :
     evalExpr oracle fields state (.calldataload offset) = (do
       let resolvedOffset ← evalExpr oracle fields state offset
-      some (calldataloadWord state.selector state.world.calldata resolvedOffset)) := rfl
+      some (calldataloadWord state.selector state.world.calldata resolvedOffset)) := by
+  simp only [evalExpr, hraw]
 
 theorem evalExpr_calldatasize_arm (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) :
