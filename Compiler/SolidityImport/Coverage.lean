@@ -564,6 +564,16 @@ theorem execStmt_ecm_returnMemory_arm (oracle : DenoteOracle) (fields : List Fie
        | .ok outcome => outcome
        | .error _ => .revert) := rfl
 
+/-- The closed raw-slice `return` arm stops with the exact bytes; an instrumentation error is a
+payload-free `.revert`. -/
+theorem execStmt_ecm_returnRawMemory_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (args : List Expr) :
+    execStmt oracle fields state (.ecm Compiler.ECM.SolidityReturnRawMemory.module args) =
+      (match executeByteReturnRawMemory oracle fields state
+          Compiler.ECM.SolidityReturnRawMemory.module args with
+       | .ok outcome => outcome
+       | .error _ => .revert) := rfl
+
 /-- The closed memory `revert` arm reverts with the buffer's bytes; an
 instrumentation error is a payload-free `.revert`. -/
 theorem execStmt_ecm_revertMemory_arm (oracle : DenoteOracle) (fields : List Field)

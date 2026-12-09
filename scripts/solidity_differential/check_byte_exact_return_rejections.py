@@ -38,6 +38,13 @@ CASES = [
     # A non-literal range is outside this slice.
     ('slice-dynamic', 'assembly { mstore(0, 0x11) return(returndatasize(), 3) }',
      ('return(returndatasize(), 3)', 'unsupported', 'YulExpressionStatement')),
+    # A `return` that does not end the function: code after it in the same root.
+    ('slice-non-terminal', f'assembly {{ mstore(0, {WORD}) return(1, 3) }} ok = 1;',
+     ('return(1, 3)', 'unsupported', 'YulExpressionStatement')),
+    # Bytes written only inside an `if`: that write does not count after the branch.
+    ('slice-conditional-write',
+     f'assembly {{ if calldatasize() {{ mstore(0, {WORD}) }} return(1, 3) }}',
+     ('return(1, 3)', 'unwritten', 'YulExpressionStatement')),
 ]
 
 PIPELINES = {'via-ir': 'true', 'legacy': 'false'}

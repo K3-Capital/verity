@@ -5473,6 +5473,7 @@ private partial def lowerTailScratchSliceReturnAssembly? (j : Json) : M (Option 
   let savedCursorOnly := (← get).yulCursorOnlyNames
   let savedScratchBase := (← get).arenaState.yulScratchBase
   let savedLoopExit := (← get).yulLoopExit
+  let savedYulFns := (← get).yulFns
   modify fun e =>
     { e with yulScratch0 := false, yulScratch32 := false, yulWrittenBytes := 0,
              yulBufCursors := RBMap.empty, yulDeclaredNames := #[], yulCursorOnlyNames := #[],
@@ -5485,6 +5486,7 @@ private partial def lowerTailScratchSliceReturnAssembly? (j : Json) : M (Option 
              yulScratch32 := savedScratch32, yulWrittenBytes := savedWritten,
              yulBufCursors := savedCursors, yulDeclaredNames := savedDeclared,
              yulCursorOnlyNames := savedCursorOnly, yulLoopExit := savedLoopExit,
+             yulFns := savedYulFns,
              arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
   unless (List.range size).all fun k => written.testBit (off + k) do
     failAt last ("Yul return of a memory slice requires a preceding scratch write covering " ++

@@ -83,4 +83,41 @@ private def runAt (name : String) : Option (Bool × List UInt8) :=
   | some (false, bytes) => bytes.length == 36 && bytes.take 4 == [0x63, 0xa2, 0xa8, 0x1f]
   | _ => false
 
+/-! ## The dynamic range `(64, sub(returndatasize(), 64))`
+
+The Yul idiom subtracts 64 from `returndatasize()`; below 64 that wraps to a huge size. The
+transport is exercised here directly on a frame whose last returndata has length 63, 64 and 65. -/
+
+private def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle
+
+private def stateWith (returndata : List UInt8) (byte64 : UInt8) : DenoteState :=
+  let world := (Verity.defaultState.copyPhysicalMemory (rawPhysicalByte [byte64]) 64 0 1)
+  { world := { world with rawReturndata := some returndata }, bindings := [] }
+
+private def sliceRange : List Expr := [.literal 64, .sub .returndataSize (.literal 64)]
+
+-- `63 - 64` wraps: a nonempty range far past the bound is an exceptional halt, not an empty success.
+#guard match executeByteReturnRawMemory oracle [] (stateWith (List.replicate 63 0x11) 0xab)
+    Compiler.ECM.SolidityReturnRawMemory.module sliceRange with
+  | .ok (.revertWithData []) => true
+  | _ => false
+
+-- `64 - 64` is a zero length: a successful empty return.
+#guard match executeByteReturnRawMemory oracle [] (stateWith (List.replicate 64 0x11) 0xab)
+    Compiler.ECM.SolidityReturnRawMemory.module sliceRange with
+  | .ok (.stop st) => st.observedReturnBytes = some [] && st.observedStop = false
+  | _ => false
+
+-- `65 - 64` is one byte, read at offset 64.
+#guard match executeByteReturnRawMemory oracle [] (stateWith (List.replicate 65 0x11) 0xab)
+    Compiler.ECM.SolidityReturnRawMemory.module sliceRange with
+  | .ok (.stop st) => st.observedReturnBytes = some [0xab]
+  | _ => false
+
+-- A zero size succeeds at the maximum offset, reading nothing.
+#guard match executeByteReturnRawMemory oracle [] (stateWith [] 0x00)
+    Compiler.ECM.SolidityReturnRawMemory.module [.literal (2 ^ 256 - 1), .literal 0] with
+  | .ok (.stop st) => st.observedReturnBytes = some []
+  | _ => false
+
 end SolidityImportSmoke.ByteExactReturnChecks
