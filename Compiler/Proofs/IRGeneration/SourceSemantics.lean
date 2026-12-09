@@ -1611,7 +1611,7 @@ def evalExpr (fields : List Field) (state : RuntimeState) : Expr → Option Nat
   | .calldataload offset => do
       let resolvedOffset ← evalExpr fields state offset
       match state.rawCalldata with
-      | some bytes => some (rawCalldataloadWord bytes resolvedOffset)
+      | some bytes => some (Denote.rawCalldataloadWord bytes resolvedOffset)
       | none =>
           some (Compiler.Proofs.YulGeneration.calldataloadWord state.selector state.world.calldata resolvedOffset)
   | .extcodesize addr => do
@@ -1935,7 +1935,7 @@ mutual
             .continue { state with
               world := state.world.copyPhysicalMemory
                 (match state.rawCalldata with
-                 | some bytes => rawPhysicalByte bytes
+                 | some bytes => Denote.rawPhysicalByte bytes
                  | none => DynamicAbi.calldataPhysicalByte state.selector state.world.calldata)
                 dst src sz }
         | _, _, _ => .revert .empty
@@ -2348,7 +2348,7 @@ mutual
             .continue { state with
               world := state.world.copyPhysicalMemory
                 (match state.rawCalldata with
-                 | some bytes => rawPhysicalByte bytes
+                 | some bytes => Denote.rawPhysicalByte bytes
                  | none => DynamicAbi.calldataPhysicalByte state.selector state.world.calldata)
                 dst src sz }
         | _, _, _ => .revert .empty
@@ -3721,7 +3721,7 @@ mutual
     | .calldataload offset => do
         let resolvedOffset ← evalExprWithHelpers spec fields fuel state offset
         match state.rawCalldata with
-        | some bytes => some (rawCalldataloadWord bytes resolvedOffset)
+        | some bytes => some (Denote.rawCalldataloadWord bytes resolvedOffset)
         | none =>
             some (Compiler.Proofs.YulGeneration.calldataloadWord state.selector state.world.calldata resolvedOffset)
     | .extcodesize addr => do
@@ -4051,7 +4051,7 @@ mutual
             .continue { state with
               world := state.world.copyPhysicalMemory
                 (match state.rawCalldata with
-                 | some bytes => rawPhysicalByte bytes
+                 | some bytes => Denote.rawPhysicalByte bytes
                  | none => DynamicAbi.calldataPhysicalByte state.selector state.world.calldata)
                 dst src sz }
         | _, _, _ => .revert .empty

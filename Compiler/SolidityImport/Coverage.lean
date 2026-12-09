@@ -1100,7 +1100,10 @@ theorem execStmt_calldatacopy_arm (oracle : DenoteOracle) (fields : List Field)
       | some dst, some src, some sz =>
           .continue { state with
             world := state.world.copyPhysicalMemory
-              (DynamicAbi.calldataPhysicalByte state.selector state.world.calldata) dst src sz }
+              (match state.rawCalldata with
+               | some bytes => rawPhysicalByte bytes
+               | none => DynamicAbi.calldataPhysicalByte state.selector state.world.calldata)
+              dst src sz }
       | _, _, _ => .revert) := rfl
 
 /-- `Stmt.returndataCopy` copies `size` bytes starting at `sourceOffset` from raw

@@ -145,6 +145,10 @@ def rawCalldataloadWord (bytes : List UInt8) (offset : Nat) : Nat :=
   ((List.range 32).foldl (fun acc i => acc * 256 + (bytes.getD (offset + i) 0).toNat) 0) %
     Compiler.Constants.evmModulus
 
+theorem rawCalldataloadWord_lt_evmModulus (bytes : List UInt8) (offset : Nat) :
+    rawCalldataloadWord bytes offset < Compiler.Constants.evmModulus :=
+  Nat.mod_lt _ (by decide)
+
 /-- Mirrors `Compiler.Proofs.YulGeneration.calldataloadWord` (pure arithmetic). -/
 def calldataloadWord (selector : Nat) (calldata : List Nat) (offset : Nat) : Nat :=
   if offset = 0 then
