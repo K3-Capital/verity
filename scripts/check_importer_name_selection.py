@@ -231,7 +231,7 @@ IMPORTER_JSON_KEYS = {
     # Differential driver and sequence-runner input (`args`, `observe`, account setup, mocks).
     "accountBalance", "accountCode", "accountNonce", "args", "byteCallEnvironment",
     "emptyAccounts", "externalStorage", "foreignNonce", "observe", "observeAccounts", "program",
-    "selfBalance", "selfCode", "transactions",
+    "raw", "selfBalance", "selfCode", "transactions",
 }
 
 ALLOWED_IDENTIFIERS = (

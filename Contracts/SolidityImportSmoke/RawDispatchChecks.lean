@@ -1,6 +1,7 @@
 import Compiler.SolidityImport.Import
 import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.Transactions
+import Compiler.SolidityImport.TransactionAccess
 import Verity.Core.Model.DenoteRawDispatch
 import Compiler.CompilationModel
 
@@ -15,6 +16,7 @@ prefix — and `FallbackRoot.sol`'s payable fallback returns the payload's lengt
 namespace SolidityImportSmoke.RawDispatchChecks
 
 open Compiler.CompilationModel Denote
+open Compiler.CompilationModel.SolidityImport.Transactions
 open Compiler.CompilationModel.SolidityImport
 
 solidity_import whole from "Contracts/SolidityImportSmoke" entry "RawDispatch.sol"
@@ -136,5 +138,21 @@ private def runFallback (b : List UInt8) : Option (List UInt8) :=
 #guard (rawFrame Verity.defaultState [] 0 [0x80, 0x81] model.errors (fun _ => 0) {}).world.calldataSize
   == Verity.Core.Uint256.ofNat 2
 #guard (rawFrame Verity.defaultState [] 0 [0x80] model.errors (fun _ => 0) {}).selector == 0
+
+-- The traced route must run the same frame: the tracer is what the runner compares against.
+private def tracedFallback (b : List UInt8) : Except String TracedFrameResult :=
+  match planRaw SolidityImport.Differential.oracle model table b tx Verity.defaultState with
+  | .error reason => .error reason
+  | .ok (.revert _) => .error "revert plan"
+  | .ok (.execute fn bindings selector) =>
+      let state := rawFrame (withTransactionContext Verity.defaultState tx) bindings selector b
+        model.errors (fun _ => 0) {}
+      executeTracedBodyFrom SolidityImport.Differential.oracle (effectiveFields model) state fn.body
+        model.events
+
+-- The tracer runs the same prepared frame the public entry runs.
+#guard (tracedFallback [0xaa, 0xbb, 0xcc, 0xdd, 0xab]).toOption.map
+  (fun (r : TracedFrameResult) => (r.frame.success, r.frame.data))
+  == some (true, word (0xbbccddab * 2 ^ 224))
 
 end SolidityImportSmoke.RawDispatchChecks

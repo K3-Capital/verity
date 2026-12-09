@@ -137,100 +137,8 @@ private def sourceDispatchOf (model : CompilationModel) : Except String Denote.S
            fallback := model.functions.find? fun fn =>
              !fn.isInternal && fn.name == "fallback" }
 
-/-- Raw transaction mode: the payload's own bytes select and decode the entrypoint, and the same
-prepared frame drives public and traced execution. -/
-private def executeRaw (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
-    (byteCalls : ByteCallEnvironment) : Except String Json := do
-  let account ← getWord input "account"
-  unless account < 2^160 do throw "model account exceeds address width"
-  let storage ← (← (← input.getObjVal? "storage").getArr?).toList.mapM pair
-  unless storage.isEmpty do throw "raw mode does not support initial storage"
-  let sourceDispatch ← sourceDispatchOf model
-  let immutables : String → Uint256 := fun _ => 0
-  let mut world : Verity.ContractState := Verity.defaultState
-  let mut rows := #[]
-  let mut ids : List String := []
-  let transactions ← (← input.getObjVal? "transactions").getArr?
-  for transaction in transactions do
-    let ident ← transaction.getObjValAs? String "id"
-    if ident.isEmpty || ids.contains ident then throw "nonempty unique model transaction ids required"
-    ids := ident :: ids
-    let bytes ← hexToBytes (← transaction.getObjValAs? String "data")
-    let sender ← getWord transaction "sender"
-    unless sender < 2^160 do throw "model sender exceeds address width"
-    let target ← getWord transaction "target"
-    unless target == account do throw "foreign model target not supported by scalar adapter"
-    let value ← getWord transaction "value"
-    let timestamp ← getWord transaction "timestamp"
-    let number ← getWord transaction "blockNumber"
-    let observed ← (← (← transaction.getObjVal? "observe").getArr?).toList.mapM pair
-    unless observed.all (fun p => p.1 < 2^160) do
-      throw "observed storage account exceeds address width"
-    unless byteCalls.adversary.isSome || observed.all (fun p => p.1 == account) do
-      throw "foreign storage observation not supported by scalar adapter"
-    let tx : DenoteTransaction :=
-      { sender, txOrigin := sender, thisAddress := account, msgValue := value,
-        blockTimestamp := timestamp, blockNumber := number, chainId := 31337,
-        functionSelector := 0, args := [] }
-    let initial := beginTransaction world
-    let frameWorld := withTransactionContext initial tx
-    let plan ← match planRaw oracle model sourceDispatch bytes tx initial with
-      | .error reason => throw reason
-      | .ok plan => pure plan
-    let outcome ← match plan with
-      | .revert result =>
-          pure (result.success, result.revertData.getD [], initial, ([] : List (Nat × Nat)))
-      | .execute fn bindings selector => do
-          let state := rawFrame frameWorld bindings selector bytes model.errors immutables byteCalls
-          let pub := denoteSelected oracle model fn bindings selector bytes frameWorld immutables
-            byteCalls
-          let traced ← executeTracedBodyFrom oracle (effectiveFields model) state fn.body
-            model.events
-          unless traced.frame.success == pub.success do
-            throw "traced raw execution status differs from public Denote"
-          let expected := match pub.returnData with
-            | some returned => returned
-            | none =>
-                let words := if pub.returnWords.isEmpty then pub.returnValue.toList
-                  else pub.returnWords
-                words.flatMap wordBytes
-          unless traced.frame.data == expected do
-            throw "traced raw return data differs from public Denote"
-          let touched ← traced.touched.filterMapM fun key =>
-            match key with
-            | .slot slot => pure (some (account, slot))
-            | .contractSlot owner slot => do
-                unless owner < 2^160 && slot < 2^256 do throw "invalid byte-call storage access"
-                pure (some (owner, slot))
-            | .transient _ => pure none
-            | _ => throw "unencoded model storage key"
-          for (owner, slot) in (touched ++ observed).eraseDups do
-            unless owner != account ||
-                some (traced.frame.world.readSlot slot) ==
-                  pub.finalStorage slot do
-              throw "raw traced and public storage observations differ"
-          pure (pub.success, expected, traced.frame.world, touched)
-    let (success, data, newWorld, touched) := outcome
-    world := newWorld
-    let slots := (touched ++ observed).eraseDups
-    let emitted ← newWorld.events.mapM (encodeEvent account model.events)
-    rows := rows.push (Json.mkObj <| [
-      ("id", toJson ident), ("status", toJson (if success then "ok" else "revert")),
-      ("data", toJson (hexBytes data)),
-      ("touched", toJson (touched.map fun (owner, slot) => [hexAddress owner, hexWord slot])),
-      ("storage", toJson (slots.map fun (owner, slot) =>
-        let key := if owner == account then Verity.StorageKey.slot slot
-          else Verity.StorageKey.contractSlot owner slot
-        [hexAddress owner, hexWord slot, hexWord (newWorld.storageWords key).val])),
-      ("events", toJson emitted)])
-  return Json.arr rows
-
 def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
     (byteCalls : ByteCallEnvironment := {}) : Except String Json := do
-  match input.getObjVal? "rawMode" with
-  | .ok flag =>
-      if (← flag.getBool?) then return (← executeRaw model oracle input byteCalls)
-  | .error _ => pure ()
   let account ← getWord input "account"
   unless account < 2^160 do throw "model account exceeds address width"
   let storage ← (← (← input.getObjVal? "storage").getArr?).toList.mapM pair
@@ -357,6 +265,7 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
   unless (dispatch.map Prod.snd).eraseDups.length == dispatch.length do
     throw "ambiguous model function selectors"
   let dispatchTable := dispatch.map fun (fn, sel) => (sel, fn)
+  let sourceDispatch ← sourceDispatchOf model
   let publicByteCalls : ByteCallEnvironment :=
     match byteCalls.selfDelegate with
     | some _ => byteCalls
@@ -378,18 +287,6 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
     let ident ← transaction.getObjValAs? String "id"
     if ident.isEmpty || ids.contains ident then throw "nonempty unique model transaction ids required"
     ids := ident :: ids
-    let name ← transaction.getObjValAs? String "function"
-    let candidates := externalFns.filter fun fn =>
-      fn.name == name || functionSignature fn == name
-    if candidates.isEmpty then throw s!"model function must resolve uniquely: {name}"
-    let args ← (← (← transaction.getObjVal? "args").getArr?).toList.mapM word
-    let selector ← getWord transaction "selector"
-    unless selector < 2^32 do throw "model selector exceeds four bytes"
-    let [selected] := dispatch.filter (fun entry => entry.2 == selector)
-      | throw "source calldata selector does not resolve to a model function"
-    unless selected.1.name == name || functionSignature selected.1 == name do
-      throw "source calldata selector differs from model function"
-    let fn := selected.1
     let sender ← getWord transaction "sender"
     unless sender < 2^160 do throw "model sender exceeds address width"
     let target ← getWord transaction "target"
@@ -403,54 +300,131 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
       throw "observed storage account exceeds address width"
     unless byteCalls.adversary.isSome || observed.all (fun p => p.1 == account) do
       throw "foreign storage observation not supported by scalar adapter"
-    let tx : DenoteTransaction :=
-      { sender, txOrigin := sender, thisAddress := account, msgValue := value,
-        blockTimestamp := timestamp, blockNumber := number, chainId := 31337,
-        functionSelector := selector, args }
-    let initial := beginTransaction (withTransactionContext world tx)
-    let publicResult := denoteFunction oracle model fn tx initial (byteCalls := publicByteCalls)
-      (immutables := immutables)
-    let result : TracedFrameResult ←
-      match bindExternalParams selector fn.bindingParams args with
-      | none => pure ⟨⟨false, [], initial⟩, []⟩
-      | some bindings =>
-          executeTracedBody oracle (effectiveFields model) initial
-            bindings fn.body model.events model.errors selector tracedByteCalls immutables
-    unless result.frame.success == publicResult.success do
-      throw "traced execution status differs from public Denote"
-    if publicResult.success then
-      -- A byte-level return carries its exact bytes; the word projection is the older ABI path.
-      let expected := match publicResult.returnData with
-        | some bytes => bytes
-        | none =>
-            let returned := if publicResult.returnWords.isEmpty then publicResult.returnValue.toList
-              else publicResult.returnWords
-            returned.flatMap wordBytes
-      unless result.frame.data == expected do
-        throw "traced return data differs from public Denote"
-    if !publicResult.success then
-      if let some bytes := publicResult.revertData then
-        unless result.frame.data == bytes do throw "traced revert bytes differ from public Denote"
-    let emitted ← result.frame.world.events.mapM (encodeEvent account model.events)
-    let touched ← result.touched.filterMapM fun key =>
-      match key with
-      | .slot slot => pure (some (account, slot))
-      | .contractSlot owner slot => do
-          unless owner < 2^160 && slot < 2^256 do throw "invalid byte-call storage access"
-          unless owner != account do throw "byte-call caller access must use caller storage key"
-          pure (some (owner, slot))
-      | .transient _ => pure none
-      | _ => throw "unencoded model storage key"
+    let rawFlag ← match transaction.getObjVal? "raw" with
+      | .ok flag => flag.getBool?
+      | .error _ => pure false
+    let outcome ← if rawFlag then do
+        -- Raw: the payload's own bytes select and decode the entrypoint.
+        if transaction.getObjVal? "function" |>.isOk then
+          throw "raw transactions take their entrypoint from the payload"
+        let bytes ← hexToBytes (← transaction.getObjValAs? String "data")
+        let tx : DenoteTransaction :=
+          { sender, txOrigin := sender, thisAddress := account, msgValue := value,
+            blockTimestamp := timestamp, blockNumber := number, chainId := 31337,
+            functionSelector := 0, args := [] }
+        let initial := beginTransaction (withTransactionContext world tx)
+        let plan ← match planRaw oracle model sourceDispatch bytes tx initial with
+          | .error reason => throw reason
+          | .ok plan => pure plan
+        match plan with
+        | .revert result => do
+            let some revertBytes := result.revertData
+              | throw "raw rejection must carry exact revert bytes"
+            pure (result.success, revertBytes, initial, ([] : List (Nat × Nat)),
+              result.events)
+        | .execute fn bindings selector => do
+            let frameWorld := withTransactionContext initial tx
+            let state := rawFrame frameWorld bindings selector bytes model.errors immutables
+              tracedByteCalls
+            let pub := denoteSelected oracle model fn bindings selector bytes frameWorld
+              immutables publicByteCalls
+            let traced ← executeTracedBodyFrom oracle (effectiveFields model) state fn.body
+              model.events
+            unless traced.frame.success == pub.success do
+              throw "traced raw execution status differs from public Denote"
+            if pub.success then
+              let expected := match pub.returnData with
+                | some returned => returned
+                | none =>
+                    let words := if pub.returnWords.isEmpty then pub.returnValue.toList
+                      else pub.returnWords
+                    words.flatMap wordBytes
+              unless traced.frame.data == expected do
+                throw "traced raw return data differs from public Denote"
+            else
+              let some expected := pub.revertData
+                | throw "raw rejection must carry exact revert bytes"
+              unless traced.frame.data == expected do
+                throw "traced raw revert bytes differ from public Denote"
+            unless Denote.encodeEvents traced.frame.world.events == pub.events do
+              throw "traced raw events differ from public Denote"
+            let touched ← traced.touched.filterMapM fun key =>
+              match key with
+              | .slot slot => pure (some (account, slot))
+              | .contractSlot owner slot => do
+                  unless owner < 2^160 && slot < 2^256 do throw "invalid byte-call storage access"
+                  unless owner != account do
+                    throw "byte-call caller access must use caller storage key"
+                  pure (some (owner, slot))
+              | .transient _ => pure none
+              | _ => throw "unencoded model storage key"
+            pure (pub.success, traced.frame.data, traced.frame.world, touched, pub.events)
+      else do
+        let name ← transaction.getObjValAs? String "function"
+        let candidates := externalFns.filter fun fn =>
+          fn.name == name || functionSignature fn == name
+        if candidates.isEmpty then throw s!"model function must resolve uniquely: {name}"
+        let args ← (← (← transaction.getObjVal? "args").getArr?).toList.mapM word
+        let selector ← getWord transaction "selector"
+        unless selector < 2^32 do throw "model selector exceeds four bytes"
+        let [selected] := dispatch.filter (fun entry => entry.2 == selector)
+          | throw "source calldata selector does not resolve to a model function"
+        unless selected.1.name == name || functionSignature selected.1 == name do
+          throw "source calldata selector differs from model function"
+        let fn := selected.1
+        let tx : DenoteTransaction :=
+          { sender, txOrigin := sender, thisAddress := account, msgValue := value,
+            blockTimestamp := timestamp, blockNumber := number, chainId := 31337,
+            functionSelector := selector, args }
+        let initial := beginTransaction (withTransactionContext world tx)
+        let publicResult := denoteFunction oracle model fn tx initial (byteCalls := publicByteCalls)
+          (immutables := immutables)
+        let result : TracedFrameResult ←
+          match bindExternalParams selector fn.bindingParams args with
+          | none => pure ⟨⟨false, [], initial⟩, []⟩
+          | some bindings =>
+              executeTracedBody oracle (effectiveFields model) initial
+                bindings fn.body model.events model.errors selector tracedByteCalls immutables
+        unless result.frame.success == publicResult.success do
+          throw "traced execution status differs from public Denote"
+        if publicResult.success then
+          -- A byte-level return carries its exact bytes; the word projection is the older ABI path.
+          let expected := match publicResult.returnData with
+            | some bytes => bytes
+            | none =>
+                let returned := if publicResult.returnWords.isEmpty then publicResult.returnValue.toList
+                  else publicResult.returnWords
+                returned.flatMap wordBytes
+          unless result.frame.data == expected do
+            throw "traced return data differs from public Denote"
+        if !publicResult.success then
+          if let some bytes := publicResult.revertData then
+            unless result.frame.data == bytes do throw "traced revert bytes differ from public Denote"
+        let touched ← result.touched.filterMapM fun key =>
+          match key with
+          | .slot slot => pure (some (account, slot))
+          | .contractSlot owner slot => do
+              unless owner < 2^160 && slot < 2^256 do throw "invalid byte-call storage access"
+              unless owner != account do throw "byte-call caller access must use caller storage key"
+              pure (some (owner, slot))
+          | .transient _ => pure none
+          | _ => throw "unencoded model storage key"
+        pure (publicResult.success, result.frame.data, result.frame.world, touched,
+          publicResult.events)
+    let (success, data, newWorld, touched, events) := outcome
     let touched := touched.eraseDups
     let slots := (touched ++ observed).eraseDups
-    world := result.frame.world
+    world := newWorld
     unless slots.all (fun (owner, slot) => owner != account || world.readSlot slot ==
         (world.accountWorld (Address.ofNat account)).storageAt slot) do
       throw "model flat/account storage observations are incoherent"
+    let emitted ← world.events.mapM (encodeEvent account model.events)
+    unless !rawFlag || Denote.encodeEvents world.events == events do
+      throw "traced raw events differ from public Denote"
     let deployment ← observeDeployment account world transaction
     rows := rows.push (Json.mkObj <| [
-      ("id", toJson ident), ("status", toJson (if result.frame.success then "ok" else "revert")),
-      ("data", toJson (hexBytes result.frame.data)),
+      ("id", toJson ident), ("status", toJson (if success then "ok" else "revert")),
+      ("data", toJson (hexBytes data)),
       ("touched", toJson (touched.map fun (owner, slot) => [hexAddress owner, hexWord slot])),
       ("storage", toJson (slots.map fun (owner, slot) =>
         let key := if owner == account then Verity.StorageKey.slot slot

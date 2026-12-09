@@ -39,6 +39,49 @@ def _calldata(tx):
     return str(int.from_bytes(raw[:4], 'big'))
 
 
+def _convert_transaction(tx, slots):
+    """One model transaction as the sequence runner reads it: raw by explicit opt-in, else
+    word-shaped. A legacy transaction keeps carrying `data`; only `raw: true` switches the entry."""
+    if not isinstance(tx, dict):
+        raise HarnessError('incomplete model transaction')
+    if tx.get('raw') is True:
+        required = {'id', 'data', 'sender', 'target', 'value', 'timestamp', 'blockNumber'}
+        if not required <= tx.keys():
+            raise HarnessError('incomplete raw model transaction')
+        if any(hint in tx for hint in ('function', 'args', 'selector')):
+            raise HarnessError('raw transactions take their entrypoint from the payload')
+        if not isinstance(tx['value'], str) or not re.fullmatch(r'0x(?:0|[1-9a-f][0-9a-f]*)', tx['value']):
+            raise HarnessError('canonical transaction value quantity required')
+        return {'id': tx['id'], 'raw': True, 'data': _raw_calldata(tx),
+                'sender': str(int(_bytes(tx['sender'], 20), 16)),
+                'target': str(int(_bytes(tx['target'], 20), 16)),
+                'value': _uint(int(tx['value'], 16)),
+                'timestamp': _uint(tx['timestamp']), 'blockNumber': _uint(tx['blockNumber']),
+                'observe': [[str(int(_bytes(owner, 20), 16)), str(int(_bytes(slot, 32), 16))]
+                            for owner, slot in slots]}
+    required = {'id', 'function', 'args', 'sender', 'target', 'value', 'timestamp', 'blockNumber'}
+    if not required <= tx.keys():
+        raise HarnessError('incomplete model transaction')
+    if not isinstance(tx['function'], str) or not isinstance(tx['args'], list):
+        raise HarnessError('model function and argument array required')
+    if not isinstance(tx['value'], str) or not re.fullmatch(r'0x(?:0|[1-9a-f][0-9a-f]*)', tx['value']):
+        raise HarnessError('canonical transaction value quantity required')
+    converted = {'id': tx['id'], 'function': tx['function'],
+        'args': [_uint(arg) for arg in tx['args']], 'selector': _calldata(tx),
+        'sender': str(int(_bytes(tx['sender'], 20), 16)),
+        'target': str(int(_bytes(tx['target'], 20), 16)),
+        'value': _uint(int(tx['value'], 16)),
+        'timestamp': _uint(tx['timestamp']), 'blockNumber': _uint(tx['blockNumber']),
+        'observe': [[str(int(_bytes(owner, 20), 16)), str(int(_bytes(slot, 32), 16))]
+                    for owner, slot in slots]}
+    if 'observeAccounts' in tx:
+        # Deployment plans are discovered from EVM traces, never by the model.
+        if not isinstance(tx['observeAccounts'], list):
+            raise HarnessError('planned deployment accounts require an address array')
+        converted['observeAccounts'] = [str(int(_bytes(a, 20), 16)) for a in tx['observeAccounts']]
+    return converted
+
+
 class SequenceAdapter:
     def __init__(self, directory, driver, account, initial_storage=(), identity=None, byte_call_environment=None,
                  lean_command=('lake', 'env', 'lean', '--run'), account_nonce=None, timeout=600,
@@ -128,51 +171,10 @@ class SequenceAdapter:
         directory = self.directory / str(self.runs)
         directory.mkdir(parents=True, exist_ok=False)
         self.runs += 1
-        converted = []
-        raw_mode = any(isinstance(tx, dict) and 'data' in tx for tx in transactions)
-        if raw_mode and any(not (isinstance(tx, dict) and 'data' in tx) for tx in transactions):
-            raise HarnessError('raw and word-shaped transactions cannot be mixed in one sequence')
-        for tx, slots in zip(transactions, plan):
-            if raw_mode:
-                required = {'id', 'data', 'sender', 'target', 'value', 'timestamp', 'blockNumber'}
-                if not isinstance(tx, dict) or not required <= tx.keys():
-                    raise HarnessError('incomplete raw model transaction')
-                if any(hint in tx for hint in ('function', 'args', 'selector')):
-                    raise HarnessError('raw transactions take their entrypoint from the payload')
-                if not isinstance(tx['value'], str) or not re.fullmatch(r'0x(?:0|[1-9a-f][0-9a-f]*)', tx['value']):
-                    raise HarnessError('canonical transaction value quantity required')
-                converted.append({'id': tx['id'], 'data': _raw_calldata(tx),
-                    'sender': str(int(_bytes(tx['sender'], 20), 16)),
-                    'target': str(int(_bytes(tx['target'], 20), 16)),
-                    'value': _uint(int(tx['value'], 16)),
-                    'timestamp': _uint(tx['timestamp']), 'blockNumber': _uint(tx['blockNumber']),
-                    'observe': [[str(int(_bytes(owner, 20), 16)), str(int(_bytes(slot, 32), 16))]
-                                for owner, slot in slots]})
-                continue
-            required = {'id', 'function', 'args', 'sender', 'target', 'value', 'timestamp', 'blockNumber'}
-            if not isinstance(tx, dict) or not required <= tx.keys():
-                raise HarnessError('incomplete model transaction')
-            if not isinstance(tx['function'], str) or not isinstance(tx['args'], list):
-                raise HarnessError('model function and argument array required')
-            if not isinstance(tx['value'], str) or not re.fullmatch(r'0x(?:0|[1-9a-f][0-9a-f]*)', tx['value']):
-                raise HarnessError('canonical transaction value quantity required')
-            converted.append({'id': tx['id'], 'function': tx['function'],
-                'args': [_uint(arg) for arg in tx['args']], 'selector': _calldata(tx),
-                'sender': str(int(_bytes(tx['sender'], 20), 16)),
-                'target': str(int(_bytes(tx['target'], 20), 16)),
-                'value': _uint(int(tx['value'], 16)),
-                'timestamp': _uint(tx['timestamp']), 'blockNumber': _uint(tx['blockNumber']),
-                'observe': [[str(int(_bytes(owner, 20), 16)), str(int(_bytes(slot, 32), 16))]
-                            for owner, slot in slots]})
-            if 'observeAccounts' in tx:
-                # Deployment plans are discovered from EVM traces, never by the model.
-                if not isinstance(tx['observeAccounts'], list):
-                    raise HarnessError('planned deployment accounts require an address array')
-                converted[-1]['observeAccounts'] = [str(int(_bytes(a, 20), 16)) for a in tx['observeAccounts']]
+        converted = [_convert_transaction(tx, slots) for tx, slots in zip(transactions, plan)]
         payload = {'account': str(int(self.account, 16)),
                    'storage': self.initial_storage, 'transactions': converted}
-        if raw_mode:
-            payload['rawMode'] = True
+
         if self.account_nonce is not None:
             payload['accountNonce'] = str(self.account_nonce)
         if self.self_balance is not None:

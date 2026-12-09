@@ -86,7 +86,7 @@ def selectors(identifiers, signatures):
 
 
 def transactions_for(caller, rows):
-    return [{'id': str(index), 'data': data, 'sender': SENDER, 'target': caller,
+    return [{'id': str(index), 'raw': True, 'data': data, 'sender': SENDER, 'target': caller,
              'value': '0x0', 'timestamp': 1000000100 + index, 'blockNumber': 2 + index}
             for index, (data, _, _) in enumerate(rows)]
 

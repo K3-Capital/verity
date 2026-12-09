@@ -8,6 +8,7 @@ import unittest
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
+from solidity_differential import denote
 from solidity_differential.cases import generate, canonical
 from solidity_differential.engine import HarnessError, parse_evm, execute, command, run_bounded, source_compiler
 from solidity_differential.programs import generated_campaign, source, smaller_expressions
@@ -807,3 +808,45 @@ class SolidityDifferentialTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RawAdapterRequestTest(unittest.TestCase):
+    """The raw opt-in is explicit, so a legacy transaction that carries `data` stays legacy."""
+
+    CALLER = "0x" + "11" * 20
+    SLOT = "0x" + "22" * 32
+
+    def _tx(self, **overrides):
+        base = {"id": "0", "sender": self.CALLER, "target": self.CALLER, "value": "0x0",
+                "timestamp": 100, "blockNumber": 2}
+        base.update(overrides)
+        return base
+
+    def test_legacy_transaction_keeps_carrying_data(self):
+        tx = self._tx(function="named", args=[7], data="0x80812f27" + format(7, "064x"))
+        converted = denote._convert_transaction(tx, [(self.CALLER, self.SLOT)])
+        self.assertNotIn("raw", converted)
+        self.assertEqual(converted["function"], "named")
+        self.assertEqual(converted["args"], ["7"])
+
+    def test_raw_transaction_is_selected_by_bytes(self):
+        converted = denote._convert_transaction(self._tx(raw=True, data="0x80"), [])
+        self.assertTrue(converted["raw"])
+        self.assertEqual(converted["data"], "0x80")
+        self.assertNotIn("function", converted)
+
+    def test_raw_transaction_refuses_entrypoint_hints(self):
+        for hint in ("function", "args", "selector"):
+            with self.subTest(hint=hint), self.assertRaisesRegex(HarnessError, "entrypoint from the payload"):
+                denote._convert_transaction(self._tx(raw=True, data="0x80", **{hint: "named"}), [])
+
+    def test_raw_transaction_refuses_malformed_hex(self):
+        for data in ("0x8", "0xAB", "0xzz", "80", "0x8081 2f"):
+            with self.subTest(data=data), self.assertRaisesRegex(HarnessError, "canonical even-length"):
+                denote._convert_transaction(self._tx(raw=True, data=data), [])
+
+    def test_raw_transaction_accepts_the_empty_payload(self):
+        converted = denote._convert_transaction(self._tx(raw=True, data="0x"), [])
+        self.assertEqual(converted["data"], "0x")
+
+
