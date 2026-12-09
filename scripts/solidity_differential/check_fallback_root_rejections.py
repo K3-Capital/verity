@@ -28,8 +28,38 @@ CASES = [
      'contract Fixture {\n'
      '    fallback(bytes calldata data) external payable returns (bytes memory) { return data; }\n'
      '}\n',
-     ('no function Fixture.fallback(); candidates: [fallback(bytes)]',
-      'no function Fixture.fallback(); candidates: [fallback(bytes)]')),
+     ('only a parameterless fallback() is supported',
+      'only a parameterless fallback() is supported')),
+    # A contract whose only entry point is the payable fallback: whole-contract discovery admits it.
+    ('fallback-only',
+     'contract Fixture {\n'
+     '    fallback() external payable { assembly { mstore(0, calldatasize()) return(0, 32) } }\n'
+     '}\n',
+     None),
+    # A nonpayable fallback cannot receive the value the dispatch path assumes.
+    ('fallback-nonpayable',
+     'contract Fixture {\n'
+     '    fallback() external { assembly { mstore(0, calldatasize()) return(0, 32) } }\n'
+     '}\n',
+     ('fallback() must be payable for this dispatch path',
+      'fallback() must be payable for this dispatch path')),
+    # `receive()` and `fallback()` route empty calldata differently on the EVM.
+    ('fallback-with-receive',
+     'contract Fixture {\n'
+     '    receive() external payable {}\n'
+     '    fallback() external payable { assembly { mstore(0, calldatasize()) return(0, 32) } }\n'
+     '}\n',
+     ('a contract with receive() and fallback() is outside this slice',
+      'a contract with receive() and fallback() is outside this slice')),
+    # An ordinary function spelled `receive` would compile as a special entrypoint: it is
+    # selected explicitly, by its own spelling, and rejected.
+    ('ordinary-function-receive',
+     'contract Fixture {\n'
+     '    function receive() external payable {}\n'
+     '}\n',
+     ('a function named receive is a dispatch kind, not an ordinary entrypoint',
+      'a function named receive is a dispatch kind, not an ordinary entrypoint'),
+     'function receive()'),
     # A receive-only contract has no fallback to select.
     ('fallback-missing-receive-only',
      'contract Fixture {\n'
@@ -54,7 +84,9 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     results = []
     for pipeline in args.pipeline or sorted(PIPELINES):
-        for name, source, expected in CASES:
+        for case in CASES:
+            name, source, expected = case[0], case[1], case[2]
+            spelling = case[3] if len(case) > 3 else 'function fallback()'
             if args.only and args.only != name:
                 continue
             text = '// SPDX-License-Identifier: MIT\npragma solidity 0.8.34;\n\n' + source
@@ -67,7 +99,7 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
   using {{ evmVersion := "osaka", viaIR := {PIPELINES[pipeline]},
            optimizerRuns := some 466, bytecodeHash := "none" }}
   contract Fixture
-  function fallback()
+  {spelling}
 ''')
             artifact = directory / 'Check.olean'
             result = subprocess.run(['lake', 'env', 'lean', str(driver), '-o', str(artifact)],

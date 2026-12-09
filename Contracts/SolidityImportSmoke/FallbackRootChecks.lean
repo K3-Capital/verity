@@ -43,4 +43,15 @@ private def rootNames : List String := model.functions.map (·.name)
         | _ => false
   | none => false
 
+-- The fallback compiles through the real compile entry: it is dispatched by kind, so the compiler
+-- expects an empty selector list and `compileRoot` must pass one.
+#guard match model.functions.find? (·.name == "fallback") with
+  | some fn => (SolidityImport.Differential.compileRoot model fn).isOk
+  | none => false
+
+-- The ordinary root still compiles with its placeholder selector.
+#guard match model.functions.find? (·.name == "named") with
+  | some fn => (SolidityImport.Differential.compileRoot model fn).isOk
+  | none => false
+
 end SolidityImportSmoke.FallbackRootChecks
