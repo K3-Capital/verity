@@ -3,9 +3,9 @@ import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.Transactions
 import Compiler.CompilationModel
 
-/-! Checks for the payable `fallback()` root (`FallbackRoot.sol`): the fallback is selected by its
-declaration kind, carries its payability, and the ordinary `named(uint256)` root beside it is
-unchanged.
+/-! Checks for the payable `fallback()` root (`FallbackRoot.sol`) selected explicitly by its
+declaration kind: the fallback and the ordinary `named(uint256)` root, the fallback's payability
+and body shape, and `compileRoot` on both.
 
 The import is inlined so a stale generated model cannot pass, and so the mutation campaign can
 rebuild this file against a mutated importer. -/
@@ -24,6 +24,7 @@ private def model : CompilationModel := imported.model
 
 private def rootNames : List String := model.functions.map (·.name)
 #guard ["named", "fallback"].all rootNames.contains
+#guard !rootNames.contains ""
 
 -- The fallback is a payable root: the flag comes from the declaration's `stateMutability`.
 #guard match model.functions.find? (·.name == "fallback") with
@@ -46,12 +47,12 @@ private def rootNames : List String := model.functions.map (·.name)
 -- The fallback compiles through the real compile entry: it is dispatched by kind, so the compiler
 -- expects an empty selector list and `compileRoot` must pass one.
 #guard match model.functions.find? (·.name == "fallback") with
-  | some fn => (SolidityImport.Differential.compileRoot model fn).isOk
+  | some fn => (Compiler.CompilationModel.SolidityImport.Differential.compileRoot model fn).isOk
   | none => false
 
 -- The ordinary root still compiles with its placeholder selector.
 #guard match model.functions.find? (·.name == "named") with
-  | some fn => (SolidityImport.Differential.compileRoot model fn).isOk
+  | some fn => (Compiler.CompilationModel.SolidityImport.Differential.compileRoot model fn).isOk
   | none => false
 
 end SolidityImportSmoke.FallbackRootChecks

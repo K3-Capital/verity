@@ -33880,25 +33880,6 @@ private def selectRootWithAbi (entry contract functionName : String) (written : 
       let name ← mStr (← mField fn "name")
       if fallbackRequest then
         unless optStr fn "kind" == some "fallback" && name == "" do continue
-        -- Only the implemented parameterless payable `fallback()` is admitted: a nonpayable one
-        -- cannot receive the value the dispatch path assumes, and a contract with `receive()`
-        -- routes empty calldata elsewhere on the EVM.
-        unless optStr fn "stateMutability" == some "payable" do
-          let rootFile := env.nodeFile.find? id |>.getD entry
-          modify fun e => { e with currentFile := rootFile }
-          failAt fn "fallback() must be payable for this dispatch path"
-        unless (← mArr (← mField (← mField fn "parameters") "parameters")).isEmpty do
-          let rootFile := env.nodeFile.find? id |>.getD entry
-          modify fun e => { e with currentFile := rootFile }
-          failAt fn "only a parameterless fallback() is supported"
-        unless (← mArr (← mField (← mField fn "returnParameters") "parameters")).isEmpty do
-          let rootFile := env.nodeFile.find? id |>.getD entry
-          modify fun e => { e with currentFile := rootFile }
-          failAt fn "a fallback() with declared returns is outside this slice"
-        if hasEffectiveReceive env then
-          let rootFile := env.nodeFile.find? id |>.getD entry
-          modify fun e => { e with currentFile := rootFile }
-          failAt fn "a contract with receive() and fallback() is outside this slice"
       else
         unless name == functionName do continue
         -- `fallback` and `receive` are dispatch kinds, not ordinary names: an ordinary function
@@ -33920,6 +33901,27 @@ private def selectRootWithAbi (entry contract functionName : String) (written : 
           failAt varDecl s!"a public variable named {name} is a dispatch kind, not a getter"
         let cand ← candidateFromPublicVar env id varDecl
         effective := insertEffectiveCandidate env effective cand
+  -- The shape checks run on the effective (C3-resolved) declaration, not on every base
+  -- declaration: an overridden base fallback must not reject before the derived one is chosen.
+  if fallbackRequest then
+    for cand in effective do
+      let fn := cand.fn
+      unless optStr fn "stateMutability" == some "payable" do
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt fn "fallback() must be payable for this dispatch path"
+      unless (← mArr (← mField (← mField fn "parameters") "parameters")).isEmpty do
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt fn "only a parameterless fallback() is supported"
+      unless (← mArr (← mField (← mField fn "returnParameters") "parameters")).isEmpty do
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt fn "a fallback() with declared returns is outside this slice"
+      if hasEffectiveReceive env then
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt fn "a contract with receive() and fallback() is outside this slice"
   let described := effective.map fun cand =>
     s!"{functionName}({String.intercalate ", " cand.canonicalTys.toList})"
   if written == #["*"] then
@@ -33967,24 +33969,8 @@ private def discoverContractRoots (entry contract : String) :
           let k := optStr node "kind" |>.getD ""
           if k == "constructor" then continue
           if k == "fallback" then
-            -- The one non-`function` kind whole-contract discovery admits: an implemented
-            -- parameterless payable fallback, with no returns and no competing `receive()`.
-            unless optStr node "stateMutability" == some "payable" do
-              let rootFile := env.nodeFile.find? id |>.getD entry
-              modify fun e => { e with currentFile := rootFile }
-              failAt node "fallback() must be payable for this dispatch path"
-            unless (← mArr (← mField (← mField node "parameters") "parameters")).isEmpty do
-              let rootFile := env.nodeFile.find? id |>.getD entry
-              modify fun e => { e with currentFile := rootFile }
-              failAt node "only a parameterless fallback() is supported"
-            unless (← mArr (← mField (← mField node "returnParameters") "parameters")).isEmpty do
-              let rootFile := env.nodeFile.find? id |>.getD entry
-              modify fun e => { e with currentFile := rootFile }
-              failAt node "a fallback() with declared returns is outside this slice"
-            if hasEffectiveReceive env then
-              let rootFile := env.nodeFile.find? id |>.getD entry
-              modify fun e => { e with currentFile := rootFile }
-              failAt node "a contract with receive() and fallback() is outside this slice"
+            -- The one non-`function` kind whole-contract discovery admits; its shape is checked
+            -- on the effective declaration after C3 deduplication, below.
             let cand ← candidateFromFunction env id node
             effective := insertEffectiveCandidate env effective cand
             continue
@@ -33994,6 +33980,13 @@ private def discoverContractRoots (entry contract : String) :
             failAt node s!"whole-contract import of {contract} does not support {k} entrypoints; list imported functions explicitly"
           let vis := optStr node "visibility" |>.getD ""
           unless vis == "external" || vis == "public" do continue
+          -- An ordinary function spelled `fallback` or `receive` is a dispatch kind in the model:
+          -- compiling it would silently produce a special entrypoint.
+          let fnName ← mStr (← mField node "name")
+          if Compiler.CompilationModel.isInteropEntrypointName fnName then
+            let rootFile := env.nodeFile.find? id |>.getD entry
+            modify fun e => { e with currentFile := rootFile }
+            failAt node s!"a function named {fnName} is a dispatch kind, not an ordinary entrypoint"
           let cand ← candidateFromFunction env id node
           effective := insertEffectiveCandidate env effective cand
       | "VariableDeclaration" =>
@@ -34001,18 +33994,46 @@ private def discoverContractRoots (entry contract : String) :
           let isPublic := optStr node "visibility" == some "public"
           unless isState && isPublic do continue
           let id ← mNat (← mField node "id")
+          let varName ← mStr (← mField node "name")
+          if Compiler.CompilationModel.isInteropEntrypointName varName then
+            let rootFile := env.nodeFile.find? id |>.getD entry
+            modify fun e => { e with currentFile := rootFile }
+            failAt node s!"a public variable named {varName} is a dispatch kind, not a getter"
           let cand ← candidateFromPublicVar env id node
           effective := insertEffectiveCandidate env effective cand
       | _ => pure ()
   if effective.isEmpty then
     throwError "contract {contract} has no external or public functions to import"
+  -- The fallback's shape is checked on the effective declaration, after C3 deduplication, so an
+  -- overridden base fallback cannot reject before the derived one is chosen.
+  for cand in effective do
+    if optStr cand.fn "kind" == some "fallback" then
+      unless optStr cand.fn "stateMutability" == some "payable" do
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt cand.fn "fallback() must be payable for this dispatch path"
+      unless (← mArr (← mField (← mField cand.fn "parameters") "parameters")).isEmpty do
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt cand.fn "only a parameterless fallback() is supported"
+      unless (← mArr (← mField (← mField cand.fn "returnParameters") "parameters")).isEmpty do
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt cand.fn "a fallback() with declared returns is outside this slice"
+      if hasEffectiveReceive env then
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt cand.fn "a contract with receive() and fallback() is outside this slice"
   let mut out : Array (Nat × String × Json × Array String × Array String) := #[]
   for cand in effective do
     unless cand.implemented do
       let rootFile := env.nodeFile.find? cand.id |>.getD entry
       modify fun e => { e with currentFile := rootFile }
       failAt cand.fn s!"function {contract}.{cand.name} has no body"
-    out := out.push (cand.id, cand.name, cand.fn, cand.tys, cand.abiParamTys)
+    -- A `fallback` declaration has an empty source name; its root name is the dispatch kind.
+    let rootName :=
+      if optStr cand.fn "kind" == some "fallback" then "fallback" else cand.name
+    out := out.push (cand.id, rootName, cand.fn, cand.tys, cand.abiParamTys)
   pure out
 
 private structure CandidateFn where
