@@ -1,0 +1,130 @@
+import Compiler.SolidityImport.Import
+import Compiler.SolidityImport.Differential
+import Compiler.SolidityImport.Transactions
+import Verity.Core.Model.DenoteRawDispatch
+import Compiler.CompilationModel
+
+/-! Kernel checks for the raw transaction entry: selection by physical bytes, decoding by the
+physical ABI head, and execution on the payload's own frame.
+
+The three routes of `RawDispatch.sol` are distinguishable by bytes alone — an ordinary selector with
+a complete word, an ordinary selector with an incomplete head, and a fallback reached from a short
+prefix — and `FallbackRoot.sol`'s payable fallback returns the payload's length and first four bytes.
+-/
+
+namespace SolidityImportSmoke.RawDispatchChecks
+
+open Compiler.CompilationModel Denote
+open Compiler.CompilationModel.SolidityImport
+
+solidity_import whole from "Contracts/SolidityImportSmoke" entry "RawDispatch.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract RawDispatch
+
+solidity_import wholeFallback from "Contracts/SolidityImportSmoke" entry "FallbackRoot.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract FallbackRoot
+
+private def model : CompilationModel := whole.model
+private def fallbackModel : CompilationModel := wholeFallback.model
+
+private def selectorOf (fn : FunctionSpec) : Nat :=
+  (KeccakEngine.keccak256_selector (functionSignature fn)).toNat
+
+/-- The dispatch surface, built the way a driver must build it: ordinary entries keyed by their real
+selectors, and the fallback selected by declaration kind. -/
+private def tableOf (m : CompilationModel) : SourceDispatch :=
+  { entries := (m.functions.filter fun fn =>
+        !fn.isInternal && fn.name != "fallback").map (fun fn => (selectorOf fn, fn))
+    fallback := m.functions.find? (fun fn => fn.name == "fallback") }
+
+private def table : SourceDispatch := tableOf model
+private def fallbackTable : SourceDispatch := tableOf fallbackModel
+
+private def selOf (name : String) : Nat :=
+  match model.functions.find? (·.name == name) with
+  | some fn => selectorOf fn
+  | none => 0
+
+private def selNamed : Nat := selOf "named"
+private def selEdge : Nat := selOf "edge1169"
+
+private def bytes4 (n : Nat) : List UInt8 :=
+  [UInt8.ofNat (n / 2^24 % 256), UInt8.ofNat (n / 2^16 % 256),
+   UInt8.ofNat (n / 2^8 % 256), UInt8.ofNat (n % 256)]
+
+private def word (n : Nat) : List UInt8 := Denote.wordBytes n
+
+private def routes (d : SourceDispatch) (b : List UInt8) : String :=
+  match d.selectRaw b with
+  | .ok (.ordinary _ fn) => "ordinary:" ++ fn.name
+  | .ok (.fallback _) => "fallback"
+  | .error _ => "reject"
+
+-- Selection is by bytes: four or more bytes own an ordinary match, anything shorter can only fall
+-- back, and an unmatched selector falls back too.
+#guard routes table [] == "fallback"
+#guard routes table [0x80] == "fallback"
+#guard routes table (bytes4 selNamed) == "ordinary:named"
+#guard routes table (bytes4 selEdge) == "ordinary:edge1169"
+#guard routes table (bytes4 selNamed ++ word 7) == "ordinary:named"
+#guard routes table (bytes4 selNamed ++ word 7 ++ [0xab]) == "ordinary:named"
+#guard routes table (bytes4 selNamed ++ List.replicate 31 0) == "ordinary:named"
+
+-- A contract with no fallback rejects a short payload and an unknown selector.
+#guard routes { table with fallback := none } [] == "reject"
+#guard routes { table with fallback := none } [0x80] == "reject"
+#guard routes { table with fallback := none } [0xde, 0xad, 0xbe, 0xef] == "reject"
+
+-- The physical head: a complete word binds, a 31-byte argument does not.
+private def namedFn : FunctionSpec :=
+  (model.functions.find? (·.name == "named")).getD
+    { name := "named", params := [], returnType := none, body := [] }
+
+#guard (bindRaw selNamed namedFn (bytes4 selNamed ++ word 7)).isSome
+#guard (bindRaw selNamed namedFn (bytes4 selNamed ++ List.replicate 31 0)).isNone
+#guard (bindRaw selNamed namedFn (bytes4 selNamed)).isNone
+#guard (bindRaw selNamed namedFn (bytes4 selNamed ++ word 7 ++ [0xab])).isSome
+
+-- Execution: the ordinary route returns its argument exactly; an incomplete head reverts `0x` and
+-- never reaches the fallback body.
+private def tx : DenoteTransaction := { sender := 1, functionSelector := 0, args := [] }
+
+private def runNamed (b : List UInt8) : DenoteResult :=
+  denoteRaw SolidityImport.Differential.oracle model table b tx Verity.defaultState
+
+
+-- A complete word binds and the ordinary body returns it; a 31-byte argument and a bare selector do
+-- not decode, and revert with exactly `0x` instead of reaching the fallback body.
+#guard (runNamed (bytes4 selNamed ++ word 7)).returnWords == [7]
+#guard (runNamed (bytes4 selNamed ++ word 7 ++ [0xab])).returnWords == [7]
+#guard !(runNamed (bytes4 selNamed ++ List.replicate 31 0)).success
+#guard (runNamed (bytes4 selNamed ++ List.replicate 31 0)).revertData == some []
+#guard !(runNamed (bytes4 selNamed)).success
+#guard (runNamed (bytes4 selNamed)).revertData == some []
+#guard (runNamed (bytes4 selEdge)).returnWords == [9]
+
+-- The fallback route reads the payload's own bytes: `calldataload(1)` sees byte one.
+
+-- `calldataload(1)` of `aabbccddab` is `bbccddab` left-aligned in its word.
+#guard (denoteRaw SolidityImport.Differential.oracle model table [0xaa, 0xbb, 0xcc, 0xdd, 0xab]
+    tx Verity.defaultState).returnData == some (word (0xbbccddab * 2 ^ 224))
+
+-- `FallbackRoot`'s payable fallback returns `W(calldatasize()) ‖ W(first four bytes)`.
+private def runFallback (b : List UInt8) : Option (List UInt8) :=
+  (denoteRaw SolidityImport.Differential.oracle fallbackModel fallbackTable b tx
+    Verity.defaultState).returnData
+
+#guard runFallback [] == some (word 0 ++ word 0)
+#guard runFallback [0x80] == some (word 1 ++ word 0x80000000)
+#guard runFallback [0x80, 0x81] == some (word 2 ++ word 0x80810000)
+#guard runFallback [0x80, 0x81, 0x2f] == some (word 3 ++ word 0x80812f00)
+#guard runFallback [0xaa, 0xbb, 0xcc, 0xdd] == some (word 4 ++ word 0xaabbccdd)
+#guard runFallback [0xaa, 0xbb, 0xcc, 0xdd, 0xab] == some (word 5 ++ word 0xaabbccdd)
+
+-- The frame the raw entry installs reports the payload's own length and carries no word view.
+#guard (rawFrame Verity.defaultState [] 0 [0x80, 0x81] model.errors (fun _ => 0) {}).world.calldataSize
+  == Verity.Core.Uint256.ofNat 2
+#guard (rawFrame Verity.defaultState [] 0 [0x80] model.errors (fun _ => 0) {}).selector == 0
+
+end SolidityImportSmoke.RawDispatchChecks
