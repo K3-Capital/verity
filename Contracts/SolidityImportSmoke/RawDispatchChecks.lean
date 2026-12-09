@@ -90,30 +90,40 @@ private def namedFn : FunctionSpec :=
 -- never reaches the fallback body.
 private def tx : DenoteTransaction := { sender := 1, functionSelector := 0, args := [] }
 
-private def runNamed (b : List UInt8) : DenoteResult :=
-  denoteRaw SolidityImport.Differential.oracle model table b tx Verity.defaultState
+private def runRaw (m : CompilationModel) (d : SourceDispatch) (b : List UInt8)
+    (value : Nat := 0) : Option DenoteResult :=
+  (denoteRaw SolidityImport.Differential.oracle m d b { tx with msgValue := value }
+    Verity.defaultState).toOption
 
+private def runNamed (b : List UInt8) (value : Nat := 0) : Option DenoteResult :=
+  runRaw model table b value
 
 -- A complete word binds and the ordinary body returns it; a 31-byte argument and a bare selector do
 -- not decode, and revert with exactly `0x` instead of reaching the fallback body.
-#guard (runNamed (bytes4 selNamed ++ word 7)).returnWords == [7]
-#guard (runNamed (bytes4 selNamed ++ word 7 ++ [0xab])).returnWords == [7]
-#guard !(runNamed (bytes4 selNamed ++ List.replicate 31 0)).success
-#guard (runNamed (bytes4 selNamed ++ List.replicate 31 0)).revertData == some []
-#guard !(runNamed (bytes4 selNamed)).success
-#guard (runNamed (bytes4 selNamed)).revertData == some []
-#guard (runNamed (bytes4 selEdge)).returnWords == [9]
+#guard (runNamed (bytes4 selNamed ++ word 7)).map (·.returnWords) == some [7]
+#guard (runNamed (bytes4 selNamed ++ word 7 ++ [0xab])).map (·.returnWords) == some [7]
+#guard (runNamed (bytes4 selNamed ++ List.replicate 31 0)).map (·.success) == some false
+#guard (runNamed (bytes4 selNamed ++ List.replicate 31 0)).map (·.revertData) == some (some [])
+#guard (runNamed (bytes4 selNamed)).map (·.success) == some false
+#guard (runNamed (bytes4 selNamed)).map (·.revertData) == some (some [])
+#guard (runNamed (bytes4 selEdge)).map (·.returnWords) == some [9]
+
+-- A nonzero value is refused by a non-payable entrypoint before binding or execution, and accepted
+-- by the payable fallback.
+#guard (runNamed (bytes4 selNamed ++ word 7) 1).map (·.success) == some false
+#guard (runNamed (bytes4 selNamed ++ word 7) 1).map (·.revertData) == some (some [])
+#guard (runNamed [0x80] 1).map (·.success) == some true
+#guard (runRaw fallbackModel fallbackTable [0x80] 1).map (·.returnData)
+  == some (some (word 1 ++ word 0x80000000))
 
 -- The fallback route reads the payload's own bytes: `calldataload(1)` sees byte one.
-
 -- `calldataload(1)` of `aabbccddab` is `bbccddab` left-aligned in its word.
-#guard (denoteRaw SolidityImport.Differential.oracle model table [0xaa, 0xbb, 0xcc, 0xdd, 0xab]
-    tx Verity.defaultState).returnData == some (word (0xbbccddab * 2 ^ 224))
+#guard (runNamed [0xaa, 0xbb, 0xcc, 0xdd, 0xab]).map (·.returnData)
+  == some (some (word (0xbbccddab * 2 ^ 224)))
 
 -- `FallbackRoot`'s payable fallback returns `W(calldatasize()) ‖ W(first four bytes)`.
 private def runFallback (b : List UInt8) : Option (List UInt8) :=
-  (denoteRaw SolidityImport.Differential.oracle fallbackModel fallbackTable b tx
-    Verity.defaultState).returnData
+  (runRaw fallbackModel fallbackTable b).bind (·.returnData)
 
 #guard runFallback [] == some (word 0 ++ word 0)
 #guard runFallback [0x80] == some (word 1 ++ word 0x80000000)

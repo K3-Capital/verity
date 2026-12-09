@@ -122,9 +122,35 @@ present makes the whole head absent — a 31-byte argument is not a padded word.
 def rawArgumentWords (params : List Param) (bytes : List UInt8) : Option (List Nat) :=
   rawArgumentWords.go params 4 bytes
 
-/-- Bind an ordinary function's parameters from the physical payload. Binding reuses the legacy
-word-shaped binder, so a raw call and a word call carrying the same argument words produce the same
-environment. -/
+/-- The outcome of decoding a raw payload against an ordinary entrypoint. -/
+inductive RawDecode where
+  /-- The physical head is complete and binds. -/
+  | ok (bindings : Env)
+  /-- A real EVM ABI failure: the head is short, so the call reverts with `0x`. -/
+  | incomplete
+  /-- Not a shape the raw path supports (explicit prelude, dynamic or composite parameters). This is
+  a setup error, never a fabricated Solidity revert. -/
+  | unsupported (reason : String)
+  deriving Repr
+
+/-- Decode an ordinary call from the physical payload. A function whose body decodes its own
+arguments from the word view (`.explicitPrelude`), or whose parameters are not static scalars, is
+refused rather than read from the intentionally empty word view. -/
+def decodeRaw (selector : Nat) (fn : FunctionSpec) (bytes : List UInt8) : RawDecode :=
+  if fn.abiDecoding != .standard then
+    .unsupported s!"{fn.name}: explicit ABI prelude decodes from the word view"
+  else if fn.params.any (fun p => !isStaticScalar p.ty) then
+    .unsupported s!"{fn.name}: non-scalar parameter on the raw path"
+  else
+    match rawArgumentWords fn.params bytes with
+    | none => .incomplete
+    | some words =>
+        match bindExternalParams selector fn.params words with
+        | none => .incomplete
+        | some bindings => .ok bindings
+
+/-- Bind an ordinary function's parameters from the physical payload, for callers that have already
+established the shape is supported. -/
 def bindRaw (selector : Nat) (fn : FunctionSpec) (bytes : List UInt8) : Option Env :=
   (rawArgumentWords fn.params bytes).bind fun words => bindExternalParams selector fn.params words
 
@@ -186,26 +212,51 @@ def denoteSelected (oracle : DenoteOracle) (spec : CompilationModel) (fn : Funct
       (returnWords := st.observedReturnWords.getD [])
       (returnData := st.observedReturnBytes)
   | .return value st => successResult oracle spec st.world (some value)
-  | .revert => emptyRevert oracle spec world
+  | .revert => revertedResult oracle spec world
   | .revertWithData data => { (revertedResult oracle spec world) with revertData := some data }
 
-/-- The raw transaction entry: select by bytes, decode the physical head, execute. A payload that
-selects nothing reverts with exactly `0x`, and so does a matched selector whose argument head is
-incomplete — an ordinary selector owns the call on both success and decode failure, and never falls
-back to the fallback body. -/
+/-- What a raw payload is going to do, decided before anything executes: revert without running a
+body, or run one entrypoint with the bindings the physical head produced. -/
+inductive RawPlan where
+  /-- A verified EVM rejection: the call reverts with exactly `0x` and no body runs. -/
+  | revert (result : DenoteResult)
+  /-- Execute `fn` with `bindings` on a frame entered through the payload's own bytes. -/
+  | execute (fn : FunctionSpec) (bindings : Env) (selector : Nat)
+
+/-- Decide what a raw payload does: select by bytes, refuse a value a non-payable entrypoint cannot
+accept, decode the physical head. Shape problems the raw path does not model are `Except` errors and
+must never be presented as Solidity reverts. -/
+def planRaw (oracle : DenoteOracle) (spec : CompilationModel) (d : SourceDispatch)
+    (bytes : List UInt8) (tx : DenoteTransaction)
+    (initialWorld : Verity.ContractState) : Except String RawPlan :=
+  let worldWithTx := withTransactionContext initialWorld tx
+  match d.selectRaw bytes with
+  | .error _ => .ok (.revert (emptyRevert oracle spec worldWithTx))
+  | .ok (.fallback fn) =>
+      if !fn.isPayable && tx.msgValue != 0 then
+        .ok (.revert (emptyRevert oracle spec worldWithTx))
+      else .ok (.execute fn [] 0)
+  | .ok (.ordinary selector fn) =>
+      if !fn.isPayable && tx.msgValue != 0 then
+        .ok (.revert (emptyRevert oracle spec worldWithTx))
+      else
+        match decodeRaw selector fn bytes with
+        | .unsupported reason => .error reason
+        | .incomplete => .ok (.revert (emptyRevert oracle spec worldWithTx))
+        | .ok bindings => .ok (.execute fn bindings selector)
+
+/-- The raw transaction entry: decide with `planRaw`, then run the selected body on the payload's
+own frame. -/
 def denoteRaw (oracle : DenoteOracle) (spec : CompilationModel) (d : SourceDispatch)
     (bytes : List UInt8) (tx : DenoteTransaction) (initialWorld : Verity.ContractState)
     (byteCalls : ByteCallEnvironment := {})
-    (immutables : String → Verity.Core.Uint256 := fun _ => 0) : DenoteResult :=
-  let worldWithTx := withTransactionContext initialWorld tx
-  match d.selectRaw bytes with
-  | .error _ => emptyRevert oracle spec worldWithTx
-  | .ok (.fallback fn) => denoteSelected oracle spec fn [] 0 bytes worldWithTx immutables byteCalls
-  | .ok (.ordinary selector fn) =>
-      match bindRaw selector fn bytes with
-      | none => emptyRevert oracle spec worldWithTx
-      | some bindings =>
-          denoteSelected oracle spec fn bindings selector bytes worldWithTx immutables byteCalls
+    (immutables : String → Verity.Core.Uint256 := fun _ => 0) : Except String DenoteResult :=
+  match planRaw oracle spec d bytes tx initialWorld with
+  | .error reason => .error reason
+  | .ok (.revert result) => .ok result
+  | .ok (.execute fn bindings selector) =>
+      .ok (denoteSelected oracle spec fn bindings selector bytes
+        (withTransactionContext initialWorld tx) immutables byteCalls)
 
 /-- A contract with no fallback rejects a payload shorter than four bytes, and rejects it as an
 exact empty revert rather than a decode of a padded word. -/
@@ -214,10 +265,29 @@ theorem denoteRaw_short_no_fallback_reverts (oracle : DenoteOracle) (spec : Comp
     (world : Verity.ContractState) (byteCalls : ByteCallEnvironment)
     (immutables : String → Verity.Core.Uint256)
     (hlen : bytes.length < 4) (hfb : d.fallback = none) :
-    (denoteRaw oracle spec d bytes tx world byteCalls immutables).success = false ∧
-      (denoteRaw oracle spec d bytes tx world byteCalls immutables).revertData = some [] := by
+    ∃ result, denoteRaw oracle spec d bytes tx world byteCalls immutables = .ok result ∧
+      result.success = false ∧ result.revertData = some [] := by
   obtain ⟨msg, hsel⟩ := d.selectRaw_short_no_fallback bytes hlen hfb
-  simp [denoteRaw, hsel, emptyRevert, revertedResult]
+  refine ⟨emptyRevert oracle spec (withTransactionContext world tx), ?_, ?_, ?_⟩
+  · rw [denoteRaw, planRaw, hsel]
+  · simp [emptyRevert, revertedResult]
+  · simp [emptyRevert, revertedResult]
+
+/-- A nonzero value is refused before binding or execution when the selected entrypoint is not
+payable. -/
+theorem denoteRaw_nonpayable_value_reverts (oracle : DenoteOracle) (spec : CompilationModel)
+    (d : SourceDispatch) (bytes : List UInt8) (tx : DenoteTransaction)
+    (world : Verity.ContractState) (byteCalls : ByteCallEnvironment)
+    (immutables : String → Verity.Core.Uint256) (fn : FunctionSpec)
+    (hsel : d.selectRaw bytes = .ok (.fallback fn))
+    (hpay : fn.isPayable = false) (hvalue : tx.msgValue ≠ 0) :
+    ∃ result, denoteRaw oracle spec d bytes tx world byteCalls immutables = .ok result ∧
+      result.success = false ∧ result.revertData = some [] := by
+  refine ⟨emptyRevert oracle spec (withTransactionContext world tx), ?_, ?_, ?_⟩
+  · rw [denoteRaw, planRaw, hsel]
+    simp [hpay, hvalue]
+  · simp [emptyRevert, revertedResult]
+  · simp [emptyRevert, revertedResult]
 
 /-- A frame entered through raw bytes reports the payload's own length. -/
 theorem withRawFrame_calldataSize (state : DenoteState) (bytes : List UInt8) :
