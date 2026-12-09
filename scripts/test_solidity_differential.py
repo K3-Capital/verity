@@ -322,6 +322,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "byte-exact-return",
     "byte-exact-return-rejections",
     "fallback-root-rejections",
+    "fallback-root",
     "yul-array-length-shrink",
     "yul-array-length-shrink-negative",
     "yul-array-length-shrink-rejections",

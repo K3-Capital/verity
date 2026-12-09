@@ -417,6 +417,16 @@ def executeTracedBody (oracle : DenoteOracle) (fields : List Field)
   let frame ← finishFrame initial traced.outcome
   return ⟨frame, traced.touched⟩
 
+/-- Trace a body from an already-prepared frame state. Unlike `executeTracedBody`, the frame's own
+fields — the raw calldata view and the selector the dispatcher chose — survive into the trace: only
+the world is finished. -/
+def executeTracedBodyFrom (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (body : List Stmt) (events : List EventDef := []) :
+    Except String TracedFrameResult := do
+  let traced ← traceStraightLine oracle fields state body events
+  let frame ← finishFrame state.world traced.outcome
+  return ⟨frame, traced.touched⟩
+
 /-- A successful access trace preserves the complete Denote outcome, including
 its final world and exact revert payload. No observable projection is erased. -/
 theorem traceStraightLine_agrees (oracle : DenoteOracle) (fields : List Field)
