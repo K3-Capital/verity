@@ -315,6 +315,9 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('byte-exact-return-rejections', ['-m',
         'solidity_differential.check_byte_exact_return_rejections',
         '--output', str(output / 'byte-exact-return-rejections')]))
+    checks.append(('fallback-root-rejections', ['-m',
+        'solidity_differential.check_fallback_root_rejections',
+        '--output', str(output / 'fallback-root-rejections')]))
     checks.append(('transient-structured-assembly', ['-m',
         'solidity_differential.check_transient_structured_assembly',
         '--transactions', str(max(96, min(transactions, 128))), '--seed', str(seed),

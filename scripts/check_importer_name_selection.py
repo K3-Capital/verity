@@ -92,6 +92,8 @@ SOLC_AST_NODE_TYPES = {
 # `mutability`, `contractKind`, literal kinds, ...).
 SOLC_AST_FIELD_VALUES = {
     "baseConstructorSpecifier", "bool", "calldata", "constant", "constructor", "contract",
+    # `FunctionDefinition.kind`: `fallback` is a declaration kind, not a name.
+    "fallback",
     "default", "error", "external", "function", "functionCall", "hexString", "immutable",
     "interface", "internal", "library", "memory", "modifierInvocation", "nonpayable", "number",
     "payable", "private", "public", "pure", "storage", "string", "structConstructorCall",

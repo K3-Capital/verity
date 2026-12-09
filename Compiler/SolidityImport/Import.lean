@@ -32883,7 +32883,11 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     return ← lowerPublicVarGetter fn
   let rootId ← mNat (← mField fn "id")
   modify fun e => { e with stack := [rootId] }
-  if optStr fn "stateMutability" == some "payable" && (← get).stateVars.isEmpty then
+  -- A payable `fallback()` is admitted as a root: `msg.value` is modeled (`Expr.msgValue`) and
+  -- the flag travels into `FunctionSpec.isPayable`. The value transfer itself (the balance
+  -- movement into the account) is not modeled by this slice.
+  if optStr fn "stateMutability" == some "payable" && (← get).stateVars.isEmpty &&
+      optStr fn "kind" != some "fallback" then
     failAt fn "payable entry points require value-transfer semantics and are unsupported"
   let srcParams ← bindRoot fn
   let implemented := (field? fn "implemented").bind (fun v => v.getBool?.toOption) |>.getD true
@@ -33854,13 +33858,21 @@ located diagnostic. -/
 private def selectRootWithAbi (entry contract functionName : String) (written : Array String) :
     M (Nat × String × Json × Array String × Array String) := do
   let env ← get
+  -- `fallback` names a declaration kind, not a function name: the parameterless payable
+  -- `fallback()` has an empty name and no selector, so it is selected by `kind` and every
+  -- ordinary function named `fallback` is a different declaration that must not be confused
+  -- with it.
+  let fallbackRequest := functionName == "fallback"
   let mut effective : Array RootCandidate := #[]
   for cid in env.linearizedBases do
     for id in env.contractFuns.find? cid |>.getD #[] do
       let some fn := env.funs.find? id | continue
       if optStr fn "kind" == some "constructor" then continue
       let name ← mStr (← mField fn "name")
-      unless name == functionName do continue
+      if fallbackRequest then
+        unless optStr fn "kind" == some "fallback" && name == "" do continue
+      else
+        unless name == functionName do continue
       let cand ← candidateFromFunction env id fn
       effective := insertEffectiveCandidate env effective cand
     for id in env.contractPublicVars.find? cid |>.getD #[] do
@@ -34582,9 +34594,10 @@ def importSlice
         else do
           let mutability ← str (← field fn "stateMutability")
           pure (mutability == "view" || mutability == "pure")
+      let isPayable := optStr fn "stateMutability" == some "payable"
       let spec : FunctionSpec :=
         { name := functionName, params := modelParams.toList, returnType := none,
-          returns := returns.toList, isView, body := body.toList,
+          returns := returns.toList, isView, isPayable, body := body.toList,
           abiDecoding := if env.explicitAbi then .explicitPrelude else .standard,
           allowPostInteractionWrites := onlyStaticCallCEIBarriers body.toList ||
             onlyClosedTransportCEIBarriers body.toList ||
