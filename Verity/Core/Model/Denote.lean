@@ -2367,7 +2367,10 @@ mutual
         | some dst, some src, some sz =>
             .continue { state with
               world := state.world.copyPhysicalMemory
-                (DynamicAbi.calldataPhysicalByte state.selector state.world.calldata) dst src sz }
+                (match state.rawCalldata with
+                 | some bytes => rawPhysicalByte bytes
+                 | none => DynamicAbi.calldataPhysicalByte state.selector state.world.calldata)
+                dst src sz }
         | _, _, _ => .revert
     | state, .returndataCopy destOffset sourceOffset size =>
         match evalExpr oracle fields state destOffset, evalExpr oracle fields state sourceOffset,
@@ -2759,7 +2762,11 @@ def withRawFrame (state : DenoteState) (bytes : List UInt8) : DenoteState :=
     rawCalldata := some bytes
     selector := if bytes.length < 4 then 0 else
       ((bytes.take 4).foldl (fun acc b => acc * 256 + b.toNat) 0) % 2 ^ 32
-    world := { state.world with calldataSize := Verity.Core.Uint256.ofNat bytes.length } }
+    world := { state.world with
+      calldataSize := Verity.Core.Uint256.ofNat bytes.length
+      calldata := []
+      returndata := []
+      rawReturndata := none } }
 
 def withTransactionContext (world : Verity.ContractState) (tx : DenoteTransaction) :
     Verity.ContractState :=
