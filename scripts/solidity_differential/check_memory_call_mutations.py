@@ -317,6 +317,12 @@ MUTANTS = {
         '      | "callvalue", #[] => pure { pre, expr := .literal 0 }\n',
         ('guard_check', 'Contracts/SolidityImportSmoke/TerminalForwardChecks.lean',
          'runAt "valueOf" [] 5')),
+    # The raw slice return must send exactly `size` bytes, not one fewer.
+    'import-raw-return-length': (DENOTE,
+        '  let bytes := (List.range size).map fun index =>\n',
+        '  let bytes := (List.range (size - 1)).map fun index =>\n',
+        ('guard_check', 'Contracts/SolidityImportSmoke/ByteExactReturnChecks.lean',
+         'runAt "slice"')),
     # The self-only exceptions must require `address(this)` as the delegate target.
     'import-self-delegate-target': (TRANSPORT,
         '  isClosedSelfDelegateCall mod &&\n'

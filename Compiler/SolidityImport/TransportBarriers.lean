@@ -100,10 +100,12 @@ def isClosedExtCodeCopy (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   | some (.extCodeCopy resultVar) => mod == Compiler.ECM.SolidityExtCodeCopy.module resultVar
   | _ => false
 
-/-- The closed memory `return` transport emitted by the importer. -/
+/-- The closed memory `return` transports emitted by the importer: the ABI word return and the
+byte-exact raw slice return. Both end the frame without handing control to another account. -/
 def isClosedReturnMemory (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
   | some .returnMemory => mod == Compiler.ECM.SolidityReturnMemory.module
+  | some .returnRawMemory => mod == Compiler.ECM.SolidityReturnRawMemory.module
   | _ => false
 
 abbrev isClosedMemoryReturn := isClosedReturnMemory

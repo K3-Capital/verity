@@ -2026,6 +2026,25 @@ def executeByteReturnMemory (oracle : DenoteOracle) (fields : List Field)
     (DenoteMemory.wordValue (state.world.byteMemory.readWord (offset + 32 * index))).val
   return .stop { state with observedReturnWords := some returned, observedStop := false }
 
+/-- The closed `return(offset, size)` transport of a raw memory slice: the frame stops and
+`observedReturnBytes` holds exactly the bytes in `[offset, offset + size)`, read from physical
+memory, whatever their length — `some []` for a zero size, which reads nothing and is a real
+success at any offset. A nonempty range whose natural end exceeds `yulMemoryCallRangeLimit` is an
+exceptional halt with no return data: the range is never allocated, truncated into a success, or
+turned into an empty return. This bound is a memory-range abstraction, not gas metering. -/
+def executeByteReturnRawMemory (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule) (args : List Expr) :
+    Except String StmtOutcome := do
+  unless mod == Compiler.ECM.SolidityReturnRawMemory.module do
+    throw "closed raw memory return metadata differs"
+  let some [offset, size] := evalExprList oracle fields state args
+    | throw "raw memory return argument evaluation unsupported"
+  if size != 0 && yulMemoryCallRangeLimit < offset + size then
+    return .revertWithData []
+  let bytes := (List.range size).map fun index =>
+    UInt8.ofNat (state.world.physicalByte (offset + index)).val
+  return .stop { state with observedReturnBytes := some bytes, observedStop := false }
+
 /-- The closed `revert(offset, size)` transport of an ABI-encoded memory buffer:
 the frame reverts with exactly the buffer's bytes, read from physical memory. -/
 def executeByteRevertMemory (oracle : DenoteOracle) (fields : List Field)
@@ -2543,6 +2562,10 @@ mutual
             | .error _ => .revert
         | some .returnMemory =>
             match executeByteReturnMemory oracle fields state mod args with
+            | .ok outcome => outcome
+            | .error _ => .revert
+        | some .returnRawMemory =>
+            match executeByteReturnRawMemory oracle fields state mod args with
             | .ok outcome => outcome
             | .error _ => .revert
         | some .revertMemory =>

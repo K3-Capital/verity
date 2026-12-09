@@ -293,9 +293,14 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
     unless result.frame.success == publicResult.success do
       throw "traced execution status differs from public Denote"
     if publicResult.success then
-      let returned := if publicResult.returnWords.isEmpty then publicResult.returnValue.toList
-        else publicResult.returnWords
-      unless result.frame.data == returned.flatMap wordBytes do
+      -- A byte-level return carries its exact bytes; the word projection is the older ABI path.
+      let expected := match publicResult.returnData with
+        | some bytes => bytes
+        | none =>
+            let returned := if publicResult.returnWords.isEmpty then publicResult.returnValue.toList
+              else publicResult.returnWords
+            returned.flatMap wordBytes
+      unless result.frame.data == expected do
         throw "traced return data differs from public Denote"
     if !publicResult.success then
       if let some bytes := publicResult.revertData then

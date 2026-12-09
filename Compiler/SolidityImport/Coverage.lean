@@ -195,6 +195,9 @@ def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List 
         exprListCovered args
   | some .returnMemory =>
       mod == Compiler.ECM.SolidityReturnMemory.module && args.length == 2 && exprListCovered args
+  | some .returnRawMemory =>
+      mod == Compiler.ECM.SolidityReturnRawMemory.module && args.length == 2 &&
+        exprListCovered args
   | some .revertMemory =>
       mod == Compiler.ECM.SolidityRevertMemory.module && args.length == 2 && exprListCovered args
   | some (.yulMemoryCall isStatic resultVar) =>

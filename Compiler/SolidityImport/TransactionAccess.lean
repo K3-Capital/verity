@@ -95,7 +95,8 @@ def statementAccesses (oracle : DenoteOracle) (fields : List Field)
   | .ecm mod args => do
       match mod.byteTransport with
       | some (.create2 _) | some (.log _ _) | some (.extCodeSize _) | some (.extCodeHash _)
-      | some (.extCodeCopy _) | some .returnMemory | some .revertMemory =>
+      | some (.extCodeCopy _) | some .returnMemory | some .returnRawMemory
+      | some .revertMemory =>
           -- CREATE2, LOG, EXTCODESIZE, EXTCODEHASH, EXTCODECOPY, RETURN and REVERT touch no
           -- persistent slot of any account here: the created account's storage is empty and
           -- only its code is committed; code reads see only the account's code.

@@ -319,6 +319,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "early-return-helper-rejections",
     "terminal-forward",
     "terminal-forward-rejections",
+    "byte-exact-return",
+    "byte-exact-return-rejections",
     "yul-array-length-shrink",
     "yul-array-length-shrink-negative",
     "yul-array-length-shrink-rejections",

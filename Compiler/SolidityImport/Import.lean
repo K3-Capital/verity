@@ -5439,6 +5439,59 @@ private partial def lowerTailScratchReturnAssembly? (j : Json) : M (Option (Arra
     failAt last "Yul return(0, 32) requires a preceding scratch write at offset 0"
   return some (prefixStmts.push (.returnValues [.mload (.literal 0)]))
 
+/-- A terminal `return(offset, size)` of a raw memory slice: a literal range of scratch bytes this
+block wrote on every path (below `0x40`), or a zero size, which reads nothing at any offset. The
+existing `return(0, 32)` word fast path runs first, so an ordinary ABI word return is unchanged. -/
+private partial def lowerTailScratchSliceReturnAssembly? (j : Json) : M (Option (Array Stmt)) := do
+  let ast ← mField j "AST"
+  if (← mKind ast) != "YulBlock" then return none
+  let stmts ← mArr (← mField ast "statements")
+  if stmts.size < 1 then return none
+  let last := stmts.back!
+  if (← mKind last) != "YulExpressionStatement" then return none
+  let expr ← mField last "expression"
+  if (← mKind expr) != "YulFunctionCall" then return none
+  let fnNode ← mField expr "functionName"
+  if (← mKind fnNode) != "YulIdentifier" || optStr fnNode "name" != some "return" then return none
+  let args ← mArr (← mField expr "arguments")
+  unless args.size == 2 do return none
+  let some off ← yulNatLit? args[0]! | return none
+  let some size ← yulNatLit? args[1]! | return none
+  if size != 0 && !(off + size ≤ 0x40) then return none
+  if (← get).firstInlineAssembly.isNone then
+    modify fun e => { e with firstInlineAssembly := some (j, e.currentFile, e.stack) }
+  let assignedInAsm := bodyAssignedIds j
+  if !assignedInAsm.isEmpty then
+    modify fun e => { e with zeroInitLocals := e.zeroInitLocals.filter (!assignedInAsm.contains ·) }
+  let refs ← mArr (← mField j "externalReferences")
+  let savedYulNames := (← get).yulNames
+  let savedScratch0 := (← get).yulScratch0
+  let savedScratch32 := (← get).yulScratch32
+  let savedWritten := (← get).yulWrittenBytes
+  let savedCursors := (← get).yulBufCursors
+  let savedDeclared := (← get).yulDeclaredNames
+  let savedCursorOnly := (← get).yulCursorOnlyNames
+  let savedScratchBase := (← get).arenaState.yulScratchBase
+  let savedLoopExit := (← get).yulLoopExit
+  modify fun e =>
+    { e with yulScratch0 := false, yulScratch32 := false, yulWrittenBytes := 0,
+             yulBufCursors := RBMap.empty, yulDeclaredNames := #[], yulCursorOnlyNames := #[],
+             yulLoopExit := none, arenaState := { e.arenaState with yulScratchBase := none },
+             yulFns := some { asmEntryNames := e.yulNames } }
+  let prefixStmts ← lowerYulStmtSlice j stmts.pop refs ""
+  let written := (← get).yulWrittenBytes
+  modify fun e =>
+    { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
+             yulScratch32 := savedScratch32, yulWrittenBytes := savedWritten,
+             yulBufCursors := savedCursors, yulDeclaredNames := savedDeclared,
+             yulCursorOnlyNames := savedCursorOnly, yulLoopExit := savedLoopExit,
+             arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
+  unless (List.range size).all fun k => written.testBit (off + k) do
+    failAt last ("Yul return of a memory slice requires a preceding scratch write covering " ++
+      "every returned byte")
+  return some (prefixStmts.push
+    (.ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal off, .literal size]))
+
 private def isMsgDataNode (j : Json) : M Bool := do
   if (← mKind j) != "MemberAccess" then return false
   unless optStr j "memberName" == some "data" do return false
@@ -31903,6 +31956,12 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
             if let some scratchStmts ← lowerTailScratchReturnAssembly? s then
               modify fun e => { e with yulNames := savedAsmYul }
               out := out ++ extPre ++ scratchStmts
+              returned := true
+              handledScratchReturn := true
+          if !handledScratchReturn && stmtIsTail && env.rootPost.isEmpty then
+            if let some sliceStmts ← lowerTailScratchSliceReturnAssembly? s then
+              modify fun e => { e with yulNames := savedAsmYul }
+              out := out ++ extPre ++ sliceStmts
               returned := true
               handledScratchReturn := true
           if !handledScratchReturn && stmtIsTail && env.rootPost.isEmpty &&
