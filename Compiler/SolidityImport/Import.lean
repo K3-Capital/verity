@@ -22169,11 +22169,23 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
       let cs ← mArr (← mField j "components")
       unless cs.size > 1 do
         failAt j "tuple expression requires multiple components"
-      if let some exp := expectedTypes then
-        unless cs.size == exp.size do
-          failAt j s!"tuple expression arity {cs.size} does not match target arity {exp.size}"
+      -- A `bytes` / `string` component fills two target slots (pointer then size), the way a
+      -- direct `return (…, bytes(…))` of a multi-return helper does, so a component index and
+      -- the slot its first result lands in differ once a buffer expands. `slotIdx` tracks that
+      -- slot; a buffer is only expanded where both of its target slots are untyped buffer slots
+      -- (`none`), so a `bytes` / `string` value can never slip into a scalar target.
+      let isBufferTy : String → Bool := fun ty =>
+        ty == "bytes" || ty == "bytes memory" || ty == "bytes calldata" ||
+          ty == "string" || ty == "string memory" || ty == "string calldata" ||
+          ty.startsWith "literal_string"
+      let takesBufferSlots : Nat → String → Bool := fun slot ty =>
+        isBufferTy ty &&
+          (match expectedTypes with
+           | none => true
+           | some exp => (exp.getD slot none).isNone && (exp.getD (slot + 1) none).isNone)
       let mut pre : Array Stmt := #[]
       let mut rets : Array (Expr × String) := #[]
+      let mut slotIdx : Nat := 0
       for i in [:cs.size] do
         let c := cs[i]!
         if c.isNull then failAt j "empty tuple component"
@@ -22187,9 +22199,22 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
           pre := (pre ++ valPre).push (.letVar snap ptrExpr)
           let baseTy := if rawTy.endsWith " memory" then (rawTy.dropEnd 7).toString else rawTy
           rets := rets.push (.localVar snap, baseTy)
+          slotIdx := slotIdx + 1
+          continue
+        if takesBufferSlots slotIdx rawTy then
+          let isBytes := rawTy == "bytes" || rawTy == "bytes memory" || rawTy == "bytes calldata"
+          let rawBuf ← lowerEncodedBytes c
+          let buf ← if isBytes then ensureHeaderedBytes rawBuf else pure rawBuf
+          let ptrSnap ← fresh
+          let sizeSnap ← fresh
+          pre := pre ++ buf.pre
+          pre := pre.push (.letVar ptrSnap buf.pointer) |>.push (.letVar sizeSnap buf.size)
+          rets := rets.push (.localVar ptrSnap, if isBytes then "bytes" else "string")
+            |>.push (.localVar sizeSnap, "uint256")
+          slotIdx := slotIdx + 2
           continue
         let rawVal ← lowerExpr c
-        let (val, outTy) ← match expectedTypes.bind (fun xs => xs.getD i none) with
+        let (val, outTy) ← match expectedTypes.bind (fun xs => xs.getD slotIdx none) with
           | some targetTy => do
               let v ← atom (← convert targetTy rawTy rawVal c)
               pure (v, targetTy)
@@ -22208,6 +22233,10 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
                 pure val.expr
           | _ => pure val.expr
         rets := rets.push (finalExpr, outTy)
+        slotIdx := slotIdx + 1
+      if let some exp := expectedTypes then
+        unless rets.size == exp.size do
+          failAt j s!"lowered tuple arity {rets.size} does not match target arity {exp.size}"
       return (pre, rets)
   | "Conditional" =>
       let condNode ← mField j "condition"
