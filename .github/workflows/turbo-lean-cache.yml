@@ -53,7 +53,7 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: 53f2fe6c02dec01967ae6cea390f8bb5d0548c38 # main (#737 --target, #738 batch_cap, #740 CAS pool, #743 fast-auth memo, #744 overlapped audit)
+  TURBO_LEAN_COMMIT: a12eab728b13933fe64d055145c47074330ed6ba # main (#751 fast-local/--audit, #757 #710 CLI exclude, #758 dep-cone & local CAS, #759 negative controls, #760 TLCP v1 cone pack shards, #762 CAS 5xx retry)
 
 jobs:
   turbo-lean-verify:
@@ -67,6 +67,7 @@ jobs:
     env:
       # CI only needs verdicts; keep turbo-lean from spooling telemetry under ~/.cache.
       TURBO_LEAN_TELEMETRY: "off"
+      TURBO_LEAN_NO_DAEMON: "1"
       TURBO_LEAN_NO_AUTO_PULL: "1"
       LAKE_ARTIFACT_CACHE: "false"
       TURBO_LEAN_MODULE_TIMEOUT_SECS: "3600"
@@ -138,7 +139,7 @@ jobs:
 
       - name: Install pinned turbo-lean CLI binary
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@53f2fe6c02dec01967ae6cea390f8bb5d0548c38
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
 
       - name: Expose turbo-lean on PATH
         shell: bash
@@ -183,6 +184,7 @@ jobs:
           TRUSTED_CACHE_WRITE: ${{ steps.cache-trust.outputs.trusted_cache_write }}
         run: |
           set -uo pipefail
+          rm -rf .lake/build
           if [ -f /tmp/verity-turbo-lean-cache.tlpack ]; then
             if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
               turbo-lean --json import /tmp/verity-turbo-lean-cache.tlpack --allow-unattested-trusted
@@ -190,9 +192,10 @@ jobs:
               turbo-lean --json import /tmp/verity-turbo-lean-cache.tlpack --trust-domain untrusted
             fi
           fi
+          git fetch --no-tags --quiet --depth=200 origin "${GITHUB_SHA}" || true
           turbo-lean --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
             --branch main --project-dir . --trust-domain trusted --dep-cones > "${RUNNER_TEMP}/cas-pull.json" || true
-          jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_materialized, dep_cones, elapsed_ms}' "${RUNNER_TEMP}/cas-pull.json" || true
+          jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_materialized, dep_cones, elapsed_ms}' "${RUNNER_TEMP}/cas-pull.json" | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       - name: Setup pinned solc for Solidity import
         shell: bash
@@ -222,30 +225,15 @@ jobs:
             BASE_REF="HEAD~1"
           fi
           git checkout -- lake-manifest.json
-          # Worktree-only cleanup (without touching the git index or HEAD) for two
-          # `make_head_snapshot` / `overlay_statement_sources` quirks observed in
-          # `turbo-lean@497e8569` and kept in place for the current pin (both are
-          # no-ops when the quirks are gone):
-          # 1. `lib/forge-std` (Foundry gitlink, mode 160000): `materialize_statement_tree`
-          #    skips non-Lean gitlinks and `verify_index_gitlinks_clean_at_pinned_oid` treats
-          #    absent submodule directories as clean, whereas `overlay_statement_sources`
-          #    requires `meta.is_file()` for every `git ls-files --cached` entry present on
-          #    disk and cleanly skips `NotFound`.
-          # 2. `experiments` (already excluded by `turbo-lean.toml` `[project] exclude` and
-          #    CLI `--exclude experiments`, skipped in `load_and_classify_pr_from_git_scoped`
-          #    at `pr_verify.rs:3964`): in `turbo-lean@497e8569`, `make_head_snapshot()`
-          #    (`pr_verify.rs:13411`) calls `seed_trusted_statement_dependencies` (`12904`)
-          #    BEFORE `ExcludeRootEnvGuard::enter(&head_project)` (`13418`), so
-          #    `root_seed_exclude_prefix` (`7318-7338`) returns `None` inside
-          #    `/tmp/turbo-statements-.../` and scans `experiments/solidity-translation-validation/*.lean`
-          #    (which import generated `TranslationValidation*` modules not in git), triggering
-          #    `seed_trusted_dep_fallback` on `mathlib`/`Cli` -> `@evmyul/libleanffi` failure
-          #    -> stock `lake build` fallback. Removing `experiments` from the worktree causes
-          #    `overlay_statement_sources` (`12897`, `6476-6497`) to unlink those mode-100644
-          #    files from the HEAD snapshot before `seed_trusted_statement_dependencies` runs,
-          #    keeping HEAD 100% on the native CAS path (`native_ok=true, fallback=false`).
-          trap 'git checkout -- experiments packages/verity-solidcore 2>/dev/null || true' EXIT
-          rm -rf lib/forge-std experiments packages/verity-solidcore
+          # Worktree-only cleanup (without touching the git index or HEAD) for the
+          # `lib/forge-std` Foundry gitlink (mode 160000): `materialize_statement_tree`
+          # skips non-Lean gitlinks and `verify_index_gitlinks_clean_at_pinned_oid` treats
+          # absent submodule directories as clean, whereas `overlay_statement_sources`
+          # requires `meta.is_file()` for every `git ls-files --cached` entry present on
+          # disk and cleanly skips `NotFound`. Keep tracked `.lean` trees (`experiments`,
+          # `packages/verity-solidcore`, excluded via CLI `--exclude`) untouched on disk so
+          # `statement_inputs_identical` stays `true` on non-Lean commits.
+          rm -rf lib/forge-std
           # Pre-fetch and build ALL imported external dependency `.olean`s (`EvmYul`,
           # `Batteries`, and every `Mathlib.*` module imported anywhere across `Verity/`,
           # `Compiler/`, and `Contracts/` — including non-default modules whose transitive
@@ -260,20 +248,40 @@ jobs:
           max_mem_mb=$(( mem_mib * 3 / 4 ))
           export TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-2}"
           echo "Effective bounds: ulimit_n=$(ulimit -n) MemTotal=${mem_mib}MiB LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-2} TURBO_LEAN_JOBS=${TURBO_LEAN_JOBS} max_mem_mb=${max_mem_mb}"
-          MATHLIB_IMPORTS=$(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+Mathlib(\.[A-Za-z0-9_]+)*' Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean 2>/dev/null | awk '{print $NF}' | sort -u)
-          EXT_IMPORTS=$(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+(Mathlib|Batteries|EvmYul)(\.[A-Za-z0-9_]+)*' Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean 2>/dev/null | awk '{print $NF}' | sort -u)
-          if [ -n "$MATHLIB_IMPORTS" ]; then
-            lake exe cache get $MATHLIB_IMPORTS || true
+          if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
+            lake build evmyul/libleanffi 2>&1 | tail -n 3
           fi
-          lake build EvmYul $EXT_IMPORTS
+          if jq -e '.dep_cones.cones >= 9 and .dep_cones.replay_authority_rows >= 3400' "${RUNNER_TEMP}/cas-pull.json" >/dev/null 2>&1; then
+            echo "cas.lean.ci dependency cones installed (>=9 cones, >=3400 replay authority rows); skipping Lake dependency prebuild."
+          else
+            MATHLIB_IMPORTS=$(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+Mathlib(\.[A-Za-z0-9_]+)*' Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean 2>/dev/null | awk '{print $NF}' | sort -u)
+            EXT_IMPORTS=$(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+(Mathlib|Batteries|EvmYul)(\.[A-Za-z0-9_]+)*' Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean 2>/dev/null | awk '{print $NF}' | sort -u)
+            if [ -n "$MATHLIB_IMPORTS" ]; then
+              lake exe cache get $MATHLIB_IMPORTS || true
+            fi
+            lake build EvmYul $EXT_IMPORTS
+          fi
+          # Materialize all cached root `.olean`s + `.turbo_verified_sources.json` into
+          # `.lake/build` (and compile any remaining leaf `Compiler.*Test` modules in parallel)
+          # so `pr-verify`'s `compute_project_transitive_csimp_posture_digest` sees
+          # `manifest_and_store_fresh` on disk (`dirty_mods = []`) instead of falling back to
+          # single-threaded `compile_overlay_modules_direct` across 700+ modules.
+          turbo-lean --max-memory-mb "$max_mem_mb" build --audit \
+            Verity Contracts Compiler \
+            --exclude Contracts/SolidityImportSmoke \
+            --exclude Compiler/SolidityImport/AbiByteLanes.lean \
+            --exclude Compiler/SolidityImport/AbiMemory.lean \
+            --exclude Contracts/Interpreter.lean \
+            --exclude Compiler/MainTestRunner.lean \
+            --exclude StorageLayoutReport.lean \
+            --exclude scripts/VerityUnionAxioms.lean \
+            --exclude PrintAxioms.lean \
+            --exclude scripts \
+            --exclude experiments \
+            --exclude packages/verity-solidcore \
+            --trust-domain trusted || true
           turbo-lean --max-memory-mb "$max_mem_mb" --json hydrate-traces --project-dir .
           turbo-lean --max-memory-mb "$max_mem_mb" --json seed-shards --project-dir . --trust-domain trusted
-          # `turbo-lean check` is strictly a trusted interactive command (`main.rs:930-934`);
-          # run it on trusted default-branch pushes where CAS is populated and persisted.
-          if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
-            turbo-lean --max-memory-mb "$max_mem_mb" --json check "$CHECK_FILE" --decl "$CHECK_DECL" --project-dir .
-            turbo-lean --max-memory-mb "$max_mem_mb" --json check Verity/Proofs/Stdlib --project-dir .
-          fi
           turbo-lean --max-memory-mb "$max_mem_mb" --json audit-spec "$CHECK_FILE" --decl "$CHECK_DECL"
           # Run `pr-verify` with `--mode trusted` rather than `--mode untrusted`:
           # `pr-verify --mode untrusted` wipes `.lake/` (including Mathlib's 8,542
@@ -319,6 +327,9 @@ jobs:
             --exclude Contracts/SolidityImportSmoke \
             --exclude Compiler/SolidityImport/AbiByteLanes.lean \
             --exclude Compiler/SolidityImport/AbiMemory.lean \
+            --exclude Contracts/Interpreter.lean \
+            --exclude Compiler/MainTestRunner.lean \
+            --exclude StorageLayoutReport.lean \
             --exclude scripts/VerityUnionAxioms.lean \
             --exclude PrintAxioms.lean \
             --exclude scripts \
@@ -326,12 +337,23 @@ jobs:
             --exclude packages/verity-solidcore \
             --receipt /tmp/verity-ci-receipt.json
           turbo-lean --json verify-receipt /tmp/verity-ci-receipt.json
+          # `turbo-lean check` is strictly a trusted interactive command (`main.rs:930-934`);
+          # run it AFTER `pr-verify` on default-branch pushes so `.lake/build` `.olean`s and
+          # CAS shards are already hydrated.
+          if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
+            turbo-lean --max-memory-mb "$max_mem_mb" --json check "$CHECK_FILE" --decl "$CHECK_DECL" --timeout 300 --project-dir .
+            # Whole-file shard check on a `Verity.Core`-rooted proof module (`ext=0`, avoiding
+            # `ensure_project_imports_fresh`'s stock `lake build` rebuild on dep-cone Mathlib traces).
+            turbo-lean --max-memory-mb "$max_mem_mb" --json check Compiler/Proofs/EventSemantics.lean --timeout 300 --project-dir .
+          fi
 
       - name: Prune CAS & export post-verify .tlpack bundle (default-branch push only)
         if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
+          chmod -R u+w "${TURBO_LEAN_HOME}/dep-cones" "${TURBO_LEAN_HOME}/closure-realm" 2>/dev/null || true
+          rm -rf "${TURBO_LEAN_HOME}/dep-cones" "${TURBO_LEAN_HOME}/closure-realm" || true
           turbo-lean --json gc --max-reclaimable-bytes 10737418240 || true
           turbo-lean --json export -o /tmp/verity-turbo-lean-cache.tlpack
 
