@@ -2326,9 +2326,8 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
             | failAt j "only scratch-space keccak256 over 0x00..0x3f is supported"
           let env ← get
           let validScratch :=
-            (off == 0 && size == 32 && env.yulScratch0) ||
-            (off == 32 && size == 32 && env.yulScratch32) ||
-            (off == 0 && size == 64 && env.yulScratch0 && env.yulScratch32)
+            off + size ≤ 0x40 &&
+            (List.range size).all fun k => env.yulWrittenBytes.testBit (off + k)
           unless validScratch do
             failAt j "keccak256 requires scratch-space words 0x00..0x3f to be written in the same Yul block"
           pure { pre, expr := .keccak256 (.literal off) (.literal size) }
@@ -4287,6 +4286,23 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           let addrVal ← atom (← lowerYul args[0]! hook)
           let valVal ← atom (← lowerYul args[1]! hook)
           checkYulOperandOrder expr #[addrVal, valVal]
+          match addrVal.expr with
+          | .literal off =>
+              if addrVal.pre.isEmpty then
+                if off < 0x40 then
+                  modify fun e =>
+                    let bytes := markYulWrittenBytes e.yulWrittenBytes off 1
+                    { e with yulWrittenBytes := bytes,
+                             yulScratch0 := e.yulScratch0 || (List.range 32).all bytes.testBit,
+                             yulScratch32 := e.yulScratch32 ||
+                               (List.range 32).all fun k => bytes.testBit (32 + k) }
+                else if off < 0x60 then
+                  freePointerDirty := true
+                  modify fun e =>
+                    { e with arenaState := { e.arenaState with yulFreePointerDirty := true } }
+                else if off < 0x80 then
+                  zeroSlotDirty := true
+          | _ => pure ()
           let wordAddr := AbiEncoding.byteWordOffset addrVal.expr
           let shift := Expr.mul (.literal 8) (.sub (.literal 31) (AbiEncoding.byteLane addrVal.expr))
           let byteMask := Expr.shl shift (.literal 0xff)
@@ -28822,18 +28838,33 @@ private partial def lowerAssignmentExpr (j : Json) : M Val := do
     | .mem id pre =>
         let some mem := (← get).mems.find? id | failAt target "unknown memory struct"
         unless !mem.calldataLocation do failAt target "calldata struct members are read-only"
-        let some bindings := mem.mutableBindings
-          | failAt target "assignment to a read-only memory struct member is outside this slice"
-        let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
-          | failAt target s!"unknown struct member {member}"
-        let some binding := bindings[mIdx]? | failAt target "missing mutable struct member binding"
-        let mTy := mem.members[mIdx]!.2
-        let value ← atom (← lowerConverted mTy right)
-        let stored := cleanHelperResultExpr mTy value
-        let snapshot ← fresh
-        return { pre := (pre ++ value.pre).push (.letVar snapshot stored) |>.push
-                  (.assignVar binding (.localVar snapshot)),
-                 expr := .localVar snapshot }
+        match mem.mutableBindings with
+        | some bindings =>
+            let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
+              | failAt target s!"unknown struct member {member}"
+            let some binding := bindings[mIdx]? | failAt target "missing mutable struct member binding"
+            let mTy := mem.members[mIdx]!.2
+            let value ← atom (← lowerConverted mTy right)
+            let stored := cleanHelperResultExpr mTy value
+            let snapshot ← fresh
+            return { pre := (pre ++ value.pre).push (.letVar snapshot stored) |>.push
+                      (.assignVar binding (.localVar snapshot)),
+                     expr := .localVar snapshot }
+        | none =>
+            let some schema := mem.schema
+              | failAt target "assignment to a read-only memory struct member is outside this slice"
+            let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
+              | failAt target s!"unknown struct member {member}"
+            let some (.scalar _) := schema[mIdx]?
+              | failAt target s!"member {member} is outside memory struct member assignment"
+            let mTy := mem.members[mIdx]!.2
+            let value ← atom (← lowerConverted mTy right)
+            let stored := cleanHelperResultExpr mTy value
+            let snapshot ← fresh
+            return { pre := (value.pre.push (.letVar snapshot stored) ++ pre).push
+                      (.mstore (.add (.localVar (mem.abiStem ++ "_memory"))
+                                (.literal (32 * mIdx))) (.localVar snapshot)),
+                     expr := .localVar snapshot }
     | _ =>
         failAt target "assignment expressions currently require a scalar local, a storage identifier or a mutable struct member"
   unless (← mKind target) == "Identifier" do

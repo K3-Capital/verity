@@ -574,6 +574,28 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('yul-scratch-position-key', ['-m', 'solidity_differential.check_yul_scratch_position_key',
         '--transactions', str(capped('check_yul_scratch_position_key', transactions, 24)),
         '--seed', str(seed), '--output', str(output / 'yul-scratch-position-key')]))
+    # Byte-level scratch-space `keccak256` over `0x00..0x3f` with unaligned `mstore` / `mstore8`
+    # (CREATE1 RLP derivation, arbitrary sub-ranges, mstore8-filled words read back with `mload`)
+    # on both pipelines, plus located rejection controls for unwritten bytes, ranges past 0x40,
+    # and conditional `mstore8` writes.
+    for check, extra in (
+            ('fixed-scratch-keccak', []),
+            ('fixed-scratch-keccak-legacy', ['--no-via-ir'])):
+        checks.append((check, ['-m', 'solidity_differential.check_fixed_scratch_keccak',
+            '--transactions', str(capped('check_fixed_scratch_keccak', transactions, 48)),
+            '--seed', str(seed), *extra, '--output', str(output / check)]))
+    checks.append(('fixed-scratch-keccak-rejections', ['-m',
+        'solidity_differential.check_fixed_scratch_keccak_rejections',
+        '--output', str(output / 'fixed-scratch-keccak-rejections')]))
+    # Chained expression-position scalar member assignment on a schema-backed root `S memory`
+    # struct parameter (`storageField = s.member = rhs;`), simple, ternary and reverting right-hand
+    # sides, on both pipelines.
+    for check, extra in (
+            ('memory-struct-member-assign', []),
+            ('memory-struct-member-assign-legacy', ['--no-via-ir'])):
+        checks.append((check, ['-m', 'solidity_differential.check_memory_struct_member_assign',
+            '--transactions', str(capped('check_memory_struct_member_assign', transactions, 64)),
+            '--seed', str(seed), *extra, '--output', str(output / check)]))
     # Narrow `T[] calldata` arrays copied to memory (returned as `T[] memory`, passed to a memory
     # helper) with clean and out-of-range elements (check_stateful's NARROW_COPY_CALLS prefix).
     # The 0.8.34 fixture runs via-IR (the copy reverts); its solc 0.8.10 twin runs the legacy
