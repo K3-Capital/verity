@@ -17836,17 +17836,21 @@ parameter and a supported scalar `T`):
 1. the shared typed interface call prelude (`lowerInterfaceCallStatus` with
    `codeCheck := false`, `isStatic := true`) encodes the selector and arguments,
    emits `staticcall`, and forwards a failed call's complete return data;
-2. solc 0.8.34's `abi_decode_tuple_t_array$_t_<T>_$dyn_memory_ptr` (identical in
-   via-IR and legacy): short-return empty revert, 64-bit head-offset guard,
-   eager array allocation (`Panic(0x41)` when the length exceeds `2^64 - 1` or
-   the free pointer would overflow), payload-bounds empty revert, canonical
-   scalar validation of every element with `AbiLowering.scalarValidationChecks`,
-   and a fresh memory array at the free pointer.
+2. solc 0.8.34's `abi_decode_tuple_t_array$_t_<T>_$dyn_memory_ptr` under ABI
+   coder v2 (identical in via-IR and legacy; ABI coder v1 routes fail closed):
+   short-return empty revert, 64-bit head-offset guard, eager array allocation
+   (`Panic(0x41)` when the length exceeds `2^64 - 1` or the free pointer would
+   overflow), payload-bounds empty revert, canonical scalar validation of every
+   element with `AbiLowering.scalarValidationChecks` (`bytes4` validated as
+   `.fixedBytes ⟨3⟩`, matching solc's `validator_revert_t_bytes4`), and a fresh
+   memory array at the free pointer.
 Returns the statements and the decoded `ScalarArrayParam`. -/
 private partial def lowerInterfaceArrayStaticCall (j : Json) :
     M (Array Stmt × ScalarArrayParam) := do
   unless (← mKind j) == "FunctionCall" && optStr j "kind" == some "functionCall" do
     failAt j "typed interface array staticcall requires a function call"
+  if (← get).abiCoderV1 then
+    failAt j "typed interface array staticcall under ABI coder v1 is outside this slice"
   if (← get).forwardingBytesTuple then
     failAt j "typed external array results are unsupported in a forwarded tuple call tree"
   unless (← mArr (← mField j "names")).isEmpty do
@@ -17876,10 +17880,10 @@ private partial def lowerInterfaceArrayStaticCall (j : Json) :
   let callId ← mNat (← mField j "id")
   modify fun e => { e with admittedInterfaceCalls := e.admittedInterfaceCalls.erase callId }
   let (callPre, success, _) ← lowerInterfaceCallStatus j decl false true
-  let rdSize ← fresh
-  let rdBase ← fresh
-  let rdEnd ← fresh
-  let alignedSize := Expr.bitAnd (.add (.localVar rdSize) (.literal 31)) (.bitNot (.literal 31))
+  let retSize ← fresh
+  let retBase ← fresh
+  let retEnd ← fresh
+  let alignedRetSize := Expr.bitAnd (.add (.localVar retSize) (.literal 31)) (.bitNot (.literal 31))
   let relOff ← fresh
   let arrHeader ← fresh
   let arrLen ← fresh
@@ -17891,18 +17895,18 @@ private partial def lowerInterfaceArrayStaticCall (j : Json) :
   let allocGuard (condition : Expr) : Stmt := .ite condition [] [.panicCode (.literal 0x41)]
   let mut pre := callPre ++ #[
     .ite (.eq (.localVar success) (.literal 0)) [.revertReturndata] [],
-    .letVar rdSize .returndataSize,
-    .letVar rdBase (.mload (.literal 64)),
-    .returndataCopy (.localVar rdBase) (.literal 0) (.localVar rdSize),
-    .letVar rdEnd (.add (.localVar rdBase) alignedSize),
-    allocGuard (.le (.localVar rdEnd) (.literal (2 ^ 64 - 1))),
-    allocGuard (.ge (.localVar rdEnd) (.localVar rdBase)),
-    .mstore (.literal 64) (.localVar rdEnd),
-    .ite (.lt (.localVar rdSize) (.literal 32)) [.revertEmpty] [],
-    .letVar relOff (.mload (.localVar rdBase)),
+    .letVar retSize .returndataSize,
+    .letVar retBase (.mload (.literal 64)),
+    .returndataCopy (.localVar retBase) (.literal 0) (.localVar retSize),
+    .letVar retEnd (.add (.localVar retBase) alignedRetSize),
+    allocGuard (.le (.localVar retEnd) (.literal (2 ^ 64 - 1))),
+    allocGuard (.ge (.localVar retEnd) (.localVar retBase)),
+    .mstore (.literal 64) (.localVar retEnd),
+    .ite (.lt (.localVar retSize) (.literal 32)) [.revertEmpty] [],
+    .letVar relOff (.mload (.localVar retBase)),
     AbiLowering.guard (.le (.localVar relOff) (.literal (2 ^ 64 - 1))),
-    AbiLowering.guard (.le (.add (.localVar relOff) (.literal 32)) (.localVar rdSize)),
-    .letVar arrHeader (.add (.localVar rdBase) (.localVar relOff)),
+    AbiLowering.guard (.le (.add (.localVar relOff) (.literal 32)) (.localVar retSize)),
+    .letVar arrHeader (.add (.localVar retBase) (.localVar relOff)),
     .letVar arrLen (.mload (.localVar arrHeader)),
     allocGuard (.le (.localVar arrLen) (.literal (2 ^ 64 - 1))),
     .letVar arrPtr (.mload (.literal 64)),
@@ -17913,8 +17917,10 @@ private partial def lowerInterfaceArrayStaticCall (j : Json) :
     .mstore (.literal 64) (.localVar nextFree),
     .letVar arrData (.add (.localVar arrHeader) (.literal 32)),
     AbiLowering.guard (.le (.add (.add (.localVar relOff) (.literal 32))
-      (.mul (.literal 32) (.localVar arrLen))) (.localVar rdSize))]
-  let elemChecks := AbiLowering.scalarValidationChecks abiKind (.localVar elemVal)
+      (.mul (.literal 32) (.localVar arrLen))) (.localVar retSize))]
+  let validationKind : SolidityAbi.ScalarKind :=
+    if elemStr == "bytes4" then .fixedBytes ⟨3, by decide⟩ else abiKind
+  let elemChecks := AbiLowering.scalarValidationChecks validationKind (.localVar elemVal)
   let elemAddr := Expr.add (.localVar arrData) (.mul (.localVar copyIdx) (.literal 32))
   let storedAddr := Expr.add (.add (.localVar arrPtr) (.literal 32))
     (.mul (.localVar copyIdx) (.literal 32))

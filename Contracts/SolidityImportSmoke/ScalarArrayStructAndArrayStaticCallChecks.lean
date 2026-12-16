@@ -43,6 +43,7 @@ solidity_import importedViaIR from "Contracts/SolidityImportSmoke"
   function uintArrayStruct(uint256,uint256)
   function uintNamedReturn(uint256,uint256)
   function readDirect(address,address)
+  function readBytes4(address,address)
   function readSummary(address,address)
 
 solidity_import importedLegacy from "Contracts/SolidityImportSmoke"
@@ -55,16 +56,17 @@ solidity_import importedLegacy from "Contracts/SolidityImportSmoke"
   function uintArrayStruct(uint256,uint256)
   function uintNamedReturn(uint256,uint256)
   function readDirect(address,address)
+  function readBytes4(address,address)
   function readSummary(address,address)
 
 example := importedViaIR.covered
 example := importedLegacy.covered
 
-#guard importedViaIR.report.functions.length == 8
+#guard importedViaIR.report.functions.length == 9
 #guard importedViaIR.report.functions.all (·.denoteCovered)
-#guard importedViaIR.model.functions.length == 8
-#guard importedLegacy.report.functions.length == 8
+#guard importedViaIR.model.functions.length == 9
+#guard importedLegacy.report.functions.length == 9
 #guard importedLegacy.report.functions.all (·.denoteCovered)
-#guard importedLegacy.model.functions.length == 8
+#guard importedLegacy.model.functions.length == 9
 
 end SolidityImportSmoke.ScalarArrayStructAndArrayStaticCallChecks

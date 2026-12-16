@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 interface IArrayView {
     function getCollaterals(address account) external view returns (address[] memory);
     function getControllers(address account) external view returns (address[] memory);
+    function getSelectors(address account) external view returns (bytes4[] memory);
 }
 
 contract ScalarArrayStructAndArrayStaticCallFixture {
@@ -170,6 +171,16 @@ contract ScalarArrayStructAndArrayStaticCallFixture {
         returns (address[] memory)
     {
         return IArrayView(oracle).getCollaterals(account);
+    }
+
+    /// Gap 3: `I(oracle).getSelectors(account)` as a `bytes4[] memory` return
+    /// (solc's `validator_revert_t_bytes4` checks the low 28 bytes).
+    function readBytes4(address oracle, address account)
+        external
+        view
+        returns (bytes4[] memory)
+    {
+        return IArrayView(oracle).getSelectors(account);
     }
 
     /// Gap 3: local `address[] memory = I(oracle).getControllers(account);`

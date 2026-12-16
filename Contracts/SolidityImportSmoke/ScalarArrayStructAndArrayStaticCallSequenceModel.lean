@@ -19,6 +19,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke"
   function uintArrayStruct(uint256,uint256)
   function uintNamedReturn(uint256,uint256)
   function readDirect(address,address)
+  function readBytes4(address,address)
   function readSummary(address,address)
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle

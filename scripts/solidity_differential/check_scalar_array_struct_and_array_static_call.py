@@ -9,11 +9,13 @@ Replays `ScalarArrayStructAndArrayStaticCallSequence.sol` across source EVM
   argument, field passed to an internal `T[] memory` helper, in-place scalar
   field mutation, whole-struct helper return, named/fallthrough roots, zero-init
   (`0x60`), `delete s.arr` (`0x60`), and `lowerEncodedMem` struct return;
-* typed external `view` interface staticcalls returning `address[] memory`
-  (root return and local declaration) against `FourWordStaticOracle` responses:
-  0 / 1 / 2 elements, nonstandard head offsets, short and truncated returndata,
-  `Panic(0x41)` allocation limits, dirty upper-bit `address` elements, trailing
-  bytes, revert forwarding, calldata folding and a code-less account.
+* typed external `view` interface staticcalls returning `address[] memory` or
+  `bytes4[] memory` (root return and local declaration) against
+  `FourWordStaticOracle` responses: 0 / 1 / 2 elements, nonstandard head
+  offsets, short and truncated returndata, `Panic(0x41)` length and
+  free-pointer allocation limits, dirty upper-bit `address` elements, dirty low
+  28-byte `bytes4` elements, trailing bytes, revert forwarding, calldata folding
+  and a code-less account.
 """
 import argparse
 import hashlib
@@ -67,6 +69,10 @@ ORACLES = [
     (0xDEADBEEF << 224, 0, 0, 0, True, 4, 0),           # revert forwarding (4 bytes)
     (0, 0, 0, 0, True, 0, 0),                           # empty revert forwarding
     (32, 1, A1, 0, True, 96, 0),                        # 96-byte revert forwarding
+    (32, 1 << 59, A1, 0, False, 128, 0),                # free-pointer overflow: Panic(0x41)
+    (32, 1, 0x12345678 << 224, 0, False, 96, 0),        # bytes4[] one valid element
+    (32, 1, (0x12345678 << 224) | 1, 0, False, 96, 0),  # bytes4[] dirty low 28 bytes
+    (32, 2, 0x11223344 << 224, 0x55667788 << 224, False, 128, 0),  # bytes4[] two elements
 ]
 
 FUNCTIONS = (
@@ -83,6 +89,7 @@ FUNCTIONS = (
     ('uintNamedReturn', 'uintNamedReturn(uint256,uint256)',
      'uintNamedReturn(uint256,uint256)'),
     ('readDirect', 'readDirect(address,address)', 'readDirect(address,address)'),
+    ('readBytes4', 'readBytes4(address,address)', 'readBytes4(address,address)'),
     ('readSummary', 'readSummary(address,address)', 'readSummary(address,address)'),
 )
 ABI_SIG_BY_NAME = {name: abi_sig for name, _, abi_sig in FUNCTIONS}
@@ -133,10 +140,11 @@ def transactions_for(count, seed, caller, accounts):
     for n, x in [(0, 0), (1, 4), (3, 10), (5, WORD)]:
         add('uintArrayStruct', [n, x])
         add('uintNamedReturn', [n, x])
-    # Every oracle response for both a direct array root return and a local
-    # declaration with two staticcalls, plus a code-less account.
+    # Every oracle response for direct array root returns, a local declaration
+    # with two staticcalls, and a `bytes4[]` root return, plus a code-less account.
     for target in targets:
         add('readDirect', [target, A2])
+        add('readBytes4', [target, A2])
         add('readSummary', [target, A2])
     # Pin every oracle response's observed outcome on the source route.
     def abi_array(values):
@@ -154,7 +162,7 @@ def transactions_for(count, seed, caller, accounts):
         elif index == 3:
             add('readDirect', [target, A1], 'ok_prefix',
                 '0x' + f'{32:064x}{2:064x}{A1:064x}')
-        elif index == 12:
+        elif index in (12, 19):
             add('readDirect', [target, A1], 'revert_hex',
                 '0x4e487b71' + f'{0x41:064x}')
         elif index == 16:
@@ -164,6 +172,16 @@ def transactions_for(count, seed, caller, accounts):
                 '0x' + f'{32:064x}{1:064x}{A1:064x}')
         else:
             add('readDirect', [target, A1], 'revert_empty', '')
+    # Pin `bytes4[]` decoding: empty valid, one/two valid elements, dirty low
+    # 28 bytes rejecting, and the allocation-limit Panic(0x41).
+    for index, kind, expected in [
+        (0, 'ok_bytes', abi_array([])),
+        (19, 'revert_hex', '0x4e487b71' + f'{0x41:064x}'),
+        (20, 'ok_bytes', abi_array([0x12345678 << 224])),
+        (21, 'revert_empty', ''),
+        (22, 'ok_bytes', abi_array([0x11223344 << 224, 0x55667788 << 224])),
+    ]:
+        add('readBytes4', [targets[index], A1], kind, expected)
 
     while len(calls) < count:
         choice = rng.randrange(10)
@@ -185,6 +203,8 @@ def transactions_for(count, seed, caller, accounts):
             add('uintNamedReturn', [rng.randrange(0, 6), rng.getrandbits(32)])
         elif choice in (6, 7):
             add('readDirect', [rng.choice(targets), rng.choice([0, A1, A2, SENDER])])
+        elif choice == 8:
+            add('readBytes4', [rng.choice(targets), rng.choice([0, A1, A2, SENDER])])
         else:
             add('readSummary', [rng.choice(targets), rng.choice([0, A1, A2, SENDER])])
     return calls, checks
