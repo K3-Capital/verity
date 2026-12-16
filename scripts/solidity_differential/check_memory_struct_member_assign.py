@@ -3,7 +3,7 @@ schema-backed root memory struct.
 
 Compares solc 0.8.34 bytecode on Anvil, the imported Denote model, and the compiled
 Verity Yul bytecode on Anvil across both the via-IR and legacy Solidity pipelines.
-The fixture (`MemoryStructMemberAssign.sol`) exercises `storageField = cache.member = rhs;`
+The fixture (`MemoryStructMemberAssign.sol`) exercises `storageField = box.member = rhs;`
 with simple, ternary and reverting (custom error and checked overflow) right-hand sides,
 and reads the assigned member and storage field back afterwards.
 """
@@ -17,7 +17,7 @@ import sys
 import tempfile
 
 from eth_abi import encode
-from eth_utils import keccak, to_checksum_address
+from eth_utils import keccak
 
 from .anvil import SequenceAdapter as EVM
 from .denote import SequenceAdapter as Denote
@@ -30,15 +30,15 @@ CONTRACT = 'MemoryStructMemberAssignFixture'
 SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
 DEPLOYED = '0x5fbdb2315678afecb367f032d93f642f64180aa3'
 ANCHOR = 'from "Contracts/SolidityImportSmoke" entry "MemoryStructMemberAssign.sol"'
-CACHE = '(uint256,uint256,address)'
+BOX = '(uint256,uint256,address)'
 MASK = (1 << 256) - 1
 ROOTS = (
-    ('increaseBorrow', f'increaseBorrow({CACHE},uint256)'),
-    ('assignSimple', f'assignSimple({CACHE},uint256)'),
-    ('assignTernary', f'assignTernary({CACHE},bool,uint256)'),
-    ('assignAsset', f'assignAsset({CACHE},address)'),
-    ('assignRevertingRhs', f'assignRevertingRhs({CACHE},uint256)'),
-    ('assignThenRead', f'assignThenRead({CACHE},uint256,uint256)'),
+    ('assignSum', f'assignSum({BOX},uint256)'),
+    ('assignSimple', f'assignSimple({BOX},uint256)'),
+    ('assignTernary', f'assignTernary({BOX},bool,uint256)'),
+    ('assignAddress', f'assignAddress({BOX},address)'),
+    ('assignRevertingRhs', f'assignRevertingRhs({BOX},uint256)'),
+    ('assignThenRead', f'assignThenRead({BOX},uint256,uint256)'),
     ('readAll', 'readAll()'),
 )
 MINIMUM_TRANSACTIONS = 24
@@ -47,6 +47,7 @@ ERROR_SELECTOR = keccak(text='ExceedsCap(uint256)')[:4].hex()
 
 
 def address_word(value: int) -> str:
+    from eth_utils import to_checksum_address
     return to_checksum_address('0x' + format(value & ((1 << 160) - 1), '040x'))
 
 
@@ -82,35 +83,35 @@ def transactions_for(count: int, seed: int):
         })
         expectations.append(expected)
 
-    def cache(total: int, cash: int, asset: int) -> tuple[int, int, str]:
-        return (total, cash, address_word(asset))
+    def box(total: int, count: int, owner: int) -> tuple[int, int, str]:
+        return (total, count, address_word(owner))
 
-    add('increaseBorrow', f'increaseBorrow({CACHE},uint256)',
-        [CACHE, 'uint256'], [cache(100, 5, addr_a), 23], ('ok_word', 123))
+    add('assignSum', f'assignSum({BOX},uint256)',
+        [BOX, 'uint256'], [box(100, 5, addr_a), 23], ('ok_word', 123))
     add('readAll', 'readAll()', [], [], ('ok_words', [123, 0, 0]))
-    add('assignSimple', f'assignSimple({CACHE},uint256)',
-        [CACHE, 'uint256'], [cache(7, 9, addr_a), 456], ('ok_word', 912))
+    add('assignSimple', f'assignSimple({BOX},uint256)',
+        [BOX, 'uint256'], [box(7, 9, addr_a), 456], ('ok_word', 912))
     add('readAll', 'readAll()', [], [], ('ok_words', [456, 0, 0]))
-    add('assignTernary', f'assignTernary({CACHE},bool,uint256)',
-        [CACHE, 'bool', 'uint256'], [cache(1, 2, addr_a), True, 77], ('ok_word', 154))
+    add('assignTernary', f'assignTernary({BOX},bool,uint256)',
+        [BOX, 'bool', 'uint256'], [box(1, 2, addr_a), True, 77], ('ok_word', 154))
     add('readAll', 'readAll()', [], [], ('ok_words', [456, 77, 0]))
-    add('assignTernary', f'assignTernary({CACHE},bool,uint256)',
-        [CACHE, 'bool', 'uint256'], [cache(1, 2, addr_a), False, 77], ('ok_word', 156))
+    add('assignTernary', f'assignTernary({BOX},bool,uint256)',
+        [BOX, 'bool', 'uint256'], [box(1, 2, addr_a), False, 77], ('ok_word', 156))
     add('readAll', 'readAll()', [], [], ('ok_words', [456, 78, 0]))
-    add('assignAsset', f'assignAsset({CACHE},address)',
-        [CACHE, 'address'], [cache(0, 0, addr_a), address_word(addr_b)],
+    add('assignAddress', f'assignAddress({BOX},address)',
+        [BOX, 'address'], [box(0, 0, addr_a), address_word(addr_b)],
         ('ok_word', addr_b))
     add('readAll', 'readAll()', [], [], ('ok_words', [456, 78, addr_b]))
-    add('assignRevertingRhs', f'assignRevertingRhs({CACHE},uint256)',
-        [CACHE, 'uint256'], [cache(900, 0, addr_b), 200],
+    add('assignRevertingRhs', f'assignRevertingRhs({BOX},uint256)',
+        [BOX, 'uint256'], [box(900, 0, addr_b), 200],
         ('revert_prefix', '0x' + ERROR_SELECTOR))
     add('readAll', 'readAll()', [], [], ('ok_words', [456, 78, addr_b]))
-    add('increaseBorrow', f'increaseBorrow({CACHE},uint256)',
-        [CACHE, 'uint256'], [cache(MASK, 0, addr_b), 1],
+    add('assignSum', f'assignSum({BOX},uint256)',
+        [BOX, 'uint256'], [box(MASK, 0, addr_b), 1],
         ('revert_prefix', PANIC_OVERFLOW))
     add('readAll', 'readAll()', [], [], ('ok_words', [456, 78, addr_b]))
-    add('assignThenRead', f'assignThenRead({CACHE},uint256,uint256)',
-        [CACHE, 'uint256', 'uint256'], [cache(0, 0, addr_a), 10, 5],
+    add('assignThenRead', f'assignThenRead({BOX},uint256,uint256)',
+        [BOX, 'uint256', 'uint256'], [box(0, 0, addr_a), 10, 5],
         ('ok_word', 90))
     add('readAll', 'readAll()', [], [], ('ok_words', [15, 25, addr_b]))
 
@@ -121,26 +122,26 @@ def transactions_for(count: int, seed: int):
         value = rng.choice([0, 1, 19, 200, 1000, rng.getrandbits(256)])
         asset = rng.choice([0, addr_a, addr_b, rng.getrandbits(160)])
         if choice == 0:
-            add('increaseBorrow', f'increaseBorrow({CACHE},uint256)',
-                [CACHE, 'uint256'], [cache(total, cash, asset), value], ('any', None))
+            add('assignSum', f'assignSum({BOX},uint256)',
+                [BOX, 'uint256'], [box(total, cash, asset), value], ('any', None))
         elif choice == 1:
-            add('assignSimple', f'assignSimple({CACHE},uint256)',
-                [CACHE, 'uint256'], [cache(total, cash, asset), value], ('any', None))
+            add('assignSimple', f'assignSimple({BOX},uint256)',
+                [BOX, 'uint256'], [box(total, cash, asset), value], ('any', None))
         elif choice == 2:
-            add('assignTernary', f'assignTernary({CACHE},bool,uint256)',
-                [CACHE, 'bool', 'uint256'],
-                [cache(total, cash, asset), rng.randrange(2) == 1, value], ('any', None))
+            add('assignTernary', f'assignTernary({BOX},bool,uint256)',
+                [BOX, 'bool', 'uint256'],
+                [box(total, cash, asset), rng.randrange(2) == 1, value], ('any', None))
         elif choice == 3:
-            add('assignAsset', f'assignAsset({CACHE},address)',
-                [CACHE, 'address'], [cache(total, cash, asset), address_word(asset)],
+            add('assignAddress', f'assignAddress({BOX},address)',
+                [BOX, 'address'], [box(total, cash, asset), address_word(asset)],
                 ('any', None))
         elif choice == 4:
-            add('assignRevertingRhs', f'assignRevertingRhs({CACHE},uint256)',
-                [CACHE, 'uint256'], [cache(total, cash, asset), value], ('any', None))
+            add('assignRevertingRhs', f'assignRevertingRhs({BOX},uint256)',
+                [BOX, 'uint256'], [box(total, cash, asset), value], ('any', None))
         elif choice == 5:
             second = rng.choice([0, 1, 10, rng.getrandbits(32)])
-            add('assignThenRead', f'assignThenRead({CACHE},uint256,uint256)',
-                [CACHE, 'uint256', 'uint256'], [cache(total, cash, asset), value, second],
+            add('assignThenRead', f'assignThenRead({BOX},uint256,uint256)',
+                [BOX, 'uint256', 'uint256'], [box(total, cash, asset), value, second],
                 ('any', None))
         else:
             add('readAll', 'readAll()', [], [], ('any', None))

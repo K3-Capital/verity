@@ -15,12 +15,12 @@ contract FixedScratchKeccakFixture {
         }
     }
 
-    function create1Address() external view returns (address dToken) {
+    function create1Address() external view returns (address derived) {
         assembly ("memory-safe") {
             mstore(0x14, address())
             mstore(0x00, 0xd694)
             mstore8(0x34, 0x01)
-            dToken := keccak256(0x1e, 0x17)
+            derived := keccak256(0x1e, 0x17)
         }
     }
 

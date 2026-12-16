@@ -10,12 +10,12 @@ open Compiler.CompilationModel
 solidity_import imported from "Contracts/SolidityImportSmoke" entry "MemoryStructMemberAssign.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract MemoryStructMemberAssignFixture
-  function increaseBorrow(Cache,uint256)
-  function assignSimple(Cache,uint256)
-  function assignTernary(Cache,bool,uint256)
-  function assignAsset(Cache,address)
-  function assignRevertingRhs(Cache,uint256)
-  function assignThenRead(Cache,uint256,uint256)
+  function assignSum(Box,uint256)
+  function assignSimple(Box,uint256)
+  function assignTernary(Box,bool,uint256)
+  function assignAddress(Box,address)
+  function assignRevertingRhs(Box,uint256)
+  function assignThenRead(Box,uint256,uint256)
   function readAll()
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle
