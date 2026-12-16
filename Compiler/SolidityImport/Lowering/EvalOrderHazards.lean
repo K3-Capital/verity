@@ -301,9 +301,9 @@ private def yulPersistentWriteIn (privateBufs : Array String) : Nat → Json →
         | some "mstore", some (.arr #[a, v]) =>
             if isPrivateLocalBufAddr privateBufs 8 a then false
             else match yulLitNat? a with
-              | some 0 | some 32 => false
               | some 96 => yulLitNat? v != some 0
-              | _ => true
+              | some off => off + 32 > 0x40
+              | none => true
         | some "mstore8", some (.arr #[a, _]) =>
             if isPrivateLocalBufAddr privateBufs 8 a then false
             else match yulLitNat? a with
