@@ -49,6 +49,9 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "conditional-bytes-tuple-return",
     "conditional-bytes-tuple-return-legacy",
     "conditional-bytes-tuple-return-rejections",
+    "discarded-bytes-call",
+    "discarded-bytes-call-legacy",
+    "discarded-bytes-call-rejections",
     "dispatched-spill",
     "early-return",
     "ecrecover",
@@ -685,6 +688,7 @@ class SolidityDifferentialTests(unittest.TestCase):
             "check_struct_array_return",
             "check_interface_static_call",
             "check_nonview_typed_call",
+            "check_discarded_bytes_call",
             "check_try_catch_clauses",
             "check_try_named_args",
         }
