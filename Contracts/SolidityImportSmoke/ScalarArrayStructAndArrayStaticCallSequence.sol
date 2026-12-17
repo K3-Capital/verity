@@ -163,8 +163,7 @@ contract ScalarArrayStructAndArrayStaticCallFixture {
         return out;
     }
 
-    /// Gap 3: `return I(oracle).getCollaterals(account);` from an array-returning
-    /// root (same shape as `EVCClient.getCollaterals`).
+    /// Direct `return I(oracle).getCollaterals(account);` from an array-returning root.
     function readDirect(address oracle, address account)
         external
         view
@@ -173,7 +172,7 @@ contract ScalarArrayStructAndArrayStaticCallFixture {
         return IArrayView(oracle).getCollaterals(account);
     }
 
-    /// Gap 3: `I(oracle).getSelectors(account)` as a `bytes4[] memory` return
+    /// `I(oracle).getSelectors(account)` as a `bytes4[] memory` return
     /// (solc's `validator_revert_t_bytes4` checks the low 28 bytes).
     function readBytes4(address oracle, address account)
         external
@@ -183,8 +182,8 @@ contract ScalarArrayStructAndArrayStaticCallFixture {
         return IArrayView(oracle).getSelectors(account);
     }
 
-    /// Gap 3: local `address[] memory = I(oracle).getControllers(account);`
-    /// (same shape as `EVCClient.validateController`) and two calls in one root.
+    /// Local `address[] memory = I(oracle).getControllers(account);` and two
+    /// interface array staticcalls in one root.
     function readSummary(address oracle, address account) external view returns (uint256) {
         address[] memory cs = IArrayView(oracle).getCollaterals(account);
         address[] memory ctrl = IArrayView(oracle).getControllers(account);
